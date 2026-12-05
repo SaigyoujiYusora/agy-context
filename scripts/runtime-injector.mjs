@@ -92,7 +92,8 @@ function isConversationTarget(target) {
   }
 }
 
-const DEFAULT_OVERLAY_VERSION = 'runtime-overlay-v39';
+const DEFAULT_OVERLAY_VERSION = 'runtime-overlay-v44';
+const VALID_CONVERSATION_ID_RE = /^[a-zA-Z0-9_-]{1,100}$/;
 let cachedOverlay = { mtimeMs: -1, source: '', version: DEFAULT_OVERLAY_VERSION };
 
 function getOverlayBundle() {
@@ -167,14 +168,27 @@ function targetConversationId(target) {
   try {
     const pathname = new URL(target.url || '').pathname;
     const match = pathname.match(/^\/c\/([^/]+)/);
-    return match ? decodeURIComponent(match[1]) : '';
+    const cid = match ? decodeURIComponent(match[1]) : '';
+    return VALID_CONVERSATION_ID_RE.test(cid) ? cid : '';
   } catch {
     return '';
   }
 }
 
-async function readRuntimeState(target, sinceRevision = '') {
-  const conversationId = targetConversationId(target);
+function targetSideTab(target, mainCid = '') {
+  try {
+    const tab = new URL(target.url || '').searchParams.get('tab') || '';
+    const match = tab.match(/^(side_question|subagent_convo)__([a-zA-Z0-9_-]{1,100})$/);
+    if (!match) return null;
+    const conversationId = match[2];
+    if (!VALID_CONVERSATION_ID_RE.test(conversationId) || conversationId === mainCid) return null;
+    return { kind: match[1], conversationId };
+  } catch {
+    return null;
+  }
+}
+
+async function readRuntimeStateById(conversationId, sinceRevision = '') {
   if (!conversationId) return null;
   const revQuery = sinceRevision ? `&sinceRevision=${encodeURIComponent(sinceRevision)}` : '';
   const endpoints = [
@@ -190,18 +204,27 @@ async function readRuntimeState(target, sinceRevision = '') {
   throw new Error(`runtime state endpoints returned ${lastStatus}`);
 }
 
-async function syncTargetOverlay(target, payload, overlayVersion = DEFAULT_OVERLAY_VERSION) {
+async function syncTargetOverlay(target, payload, sideState, overlayVersion = DEFAULT_OVERLAY_VERSION) {
   const versionLiteral = JSON.stringify(overlayVersion);
-  const body = payload?.unchanged
-    ? `const tickRes=typeof overlay.tick==='function'?overlay.tick(${JSON.stringify(payload.revision || '')}):{needUpdate:true};return{needInject:false,needUpdate:Boolean(tickRes?.needUpdate),forkRequests:typeof overlay.drainForkRequests==='function'?overlay.drainForkRequests():[],quotaSamples:typeof overlay.drainQuotaSamples==='function'?overlay.drainQuotaSamples():[]};`
-    : `overlay.update(${JSON.stringify(payload)});return{needInject:false,needUpdate:false,forkRequests:typeof overlay.drainForkRequests==='function'?overlay.drainForkRequests():[],quotaSamples:typeof overlay.drainQuotaSamples==='function'?overlay.drainQuotaSamples():[]};`;
-  const expression = `(()=>{const overlay=globalThis.__AGY_MODEL_INSPECTOR_OVERLAY__;if(!overlay||overlay.version!==${versionLiteral})return{needInject:true,needUpdate:false,forkRequests:[],quotaSamples:[]};${body}})()`;
+  const mainStep = payload?.unchanged
+    ? `const tickRes=typeof overlay.tick==='function'?overlay.tick(${JSON.stringify(payload.revision || '')}):{needUpdate:true};needUpdate=Boolean(tickRes?.needUpdate);`
+    : payload
+      ? `overlay.update(${JSON.stringify(payload)});`
+      : '';
+  const sideStep = !sideState
+    ? `if(typeof overlay.clearSide==='function')overlay.clearSide();`
+    : sideState.payload?.unchanged
+      ? `const sideTick=typeof overlay.tickSide==='function'?overlay.tickSide(${JSON.stringify(sideState.conversationId)},${JSON.stringify(sideState.payload.revision || '')},${JSON.stringify(sideState.kind || '')}):{needUpdate:true};needSideUpdate=Boolean(sideTick?.needUpdate);`
+      : sideState.payload
+        ? `if(typeof overlay.updateSide==='function')overlay.updateSide(${JSON.stringify(sideState.payload)},${JSON.stringify({ conversationId: sideState.conversationId, kind: sideState.kind })});`
+        : '';
+  const expression = `(()=>{const overlay=globalThis.__AGY_MODEL_INSPECTOR_OVERLAY__;if(!overlay||overlay.version!==${versionLiteral})return{needInject:true,needUpdate:false,needSideUpdate:false,forkRequests:[],quotaSamples:[]};let needUpdate=false,needSideUpdate=false;${mainStep}${sideStep}return{needInject:false,needUpdate,needSideUpdate,forkRequests:typeof overlay.drainForkRequests==='function'?overlay.drainForkRequests():[],quotaSamples:typeof overlay.drainQuotaSamples==='function'?overlay.drainQuotaSamples():[]};})()`;
   const result = await cdpCall(target.webSocketDebuggerUrl, 'Runtime.evaluate', {
     expression,
     awaitPromise: true,
     returnByValue: true
   });
-  return result.result?.value || { needInject: true, needUpdate: false, forkRequests: [], quotaSamples: [] };
+  return result.result?.value || { needInject: true, needUpdate: false, needSideUpdate: false, forkRequests: [], quotaSamples: [] };
 }
 
 async function submitQuotaSamples(samples) {
@@ -253,38 +276,84 @@ async function scanOnce() {
   let attached = 0;
   for (const target of targets) {
     let known = TARGETS.get(target.id);
+    const mainCid = targetConversationId(target);
+    const sideTab = targetSideTab(target, mainCid);
+    const sideCid = sideTab?.conversationId || '';
+    const sideKind = sideTab?.kind || '';
     try {
-      if (!known || known.url !== target.url || known.overlayRevision !== overlayRevision) {
+      const mainChanged = !known || known.mainCid !== mainCid;
+      const sideChanged = !known || known.sideCid !== sideCid || known.sideKind !== sideKind;
+      if (mainChanged || known.overlayRevision !== overlayRevision) {
         await injectTarget(target, overlaySource);
-        known = { url: target.url, overlayRevision, lastRevision: '', attachedAt: Date.now() };
+        known = {
+          url: target.url,
+          mainCid,
+          sideCid,
+          sideKind,
+          overlayRevision,
+          lastRevision: '',
+          lastSideRevision: '',
+          attachedAt: Date.now()
+        };
         TARGETS.set(target.id, known);
         attached += 1;
         console.log(`[agy-model-inspector] overlay attached: ${target.id} ${target.url}`);
+      } else if (sideChanged || known.url !== target.url) {
+        known.url = target.url;
+        known.sideCid = sideCid;
+        known.sideKind = sideKind;
+        if (sideChanged) known.lastSideRevision = '';
       }
-      let payload = await readRuntimeState(target, known.lastRevision || '');
-      let sync = payload ? await syncTargetOverlay(target, payload, overlayVersion) : null;
+      const [initialMain, initialSide] = await Promise.all([
+        readRuntimeStateById(mainCid, known.lastRevision || ''),
+        sideTab ? readRuntimeStateById(sideCid, known.lastSideRevision || '').catch(() => null) : Promise.resolve(null)
+      ]);
+      let payload = initialMain;
+      let sidePayload = initialSide;
+      const buildSideArg = () => (sideTab && sidePayload ? { conversationId: sideCid, kind: sideKind, payload: sidePayload } : null);
+      let sync = payload ? await syncTargetOverlay(target, payload, buildSideArg(), overlayVersion) : null;
       if (sync?.needInject) {
         await injectTarget(target, overlaySource);
         known.overlayRevision = overlayRevision;
         known.lastRevision = '';
+        known.lastSideRevision = '';
         attached += 1;
-        if (!payload || payload.unchanged) payload = await readRuntimeState(target, '');
-        if (payload) sync = await syncTargetOverlay(target, payload, overlayVersion);
-      } else if (sync?.needUpdate) {
-        payload = await readRuntimeState(target, '');
-        if (payload) sync = await syncTargetOverlay(target, payload, overlayVersion);
+        const [freshMain, freshSide] = await Promise.all([
+          !payload || payload.unchanged ? readRuntimeStateById(mainCid, '') : Promise.resolve(payload),
+          sideTab && (!sidePayload || sidePayload.unchanged)
+            ? readRuntimeStateById(sideCid, '').catch(() => null)
+            : Promise.resolve(sidePayload)
+        ]);
+        payload = freshMain;
+        sidePayload = freshSide;
+        if (payload) sync = await syncTargetOverlay(target, payload, buildSideArg(), overlayVersion);
+      } else if (sync?.needUpdate || sync?.needSideUpdate) {
+        const [freshMain, freshSide] = await Promise.all([
+          sync.needUpdate ? readRuntimeStateById(mainCid, '') : Promise.resolve(payload),
+          sync.needSideUpdate && sideTab ? readRuntimeStateById(sideCid, '').catch(() => null) : Promise.resolve(sidePayload)
+        ]);
+        payload = freshMain;
+        sidePayload = freshSide;
+        if (payload) sync = await syncTargetOverlay(target, payload, buildSideArg(), overlayVersion);
       }
       if (payload?.revision) {
         known.lastRevision = String(payload.revision);
       } else if (payload && !payload.unchanged) {
         known.lastRevision = '';
       }
+      if (!sideTab) {
+        known.lastSideRevision = '';
+      } else if (sidePayload?.revision) {
+        known.lastSideRevision = String(sidePayload.revision);
+      } else if (sidePayload && !sidePayload.unchanged) {
+        known.lastSideRevision = '';
+      }
       if (sync?.quotaSamples?.length) {
         const stored = await submitQuotaSamples(sync.quotaSamples);
         if (stored) {
-          payload = await readRuntimeState(target, '');
+          payload = await readRuntimeStateById(mainCid, '');
           if (payload) {
-            await syncTargetOverlay(target, payload, overlayVersion);
+            await syncTargetOverlay(target, payload, buildSideArg(), overlayVersion);
             if (payload.revision) known.lastRevision = String(payload.revision);
           }
         }

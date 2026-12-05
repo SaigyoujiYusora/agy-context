@@ -35,17 +35,21 @@ export const DEFAULT_QUOTA_BAR = {
   gemini5h: true,
   geminiWeekly: false,
   claude5h: false,
-  claudeWeekly: false
+  claudeWeekly: false,
+  popoverStyle: 'grid' // 'grid' (双列无框) | 'grid_box' (双列微框) | 'inline' (单行精简)
 };
 
 export function normalizeQuotaBarConfig(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
+  const validStyles = ['grid', 'grid_box', 'inline'];
+  const popoverStyle = validStyles.includes(src.popoverStyle) ? src.popoverStyle : DEFAULT_QUOTA_BAR.popoverStyle;
   return {
     enabled: src.enabled !== undefined ? Boolean(src.enabled) : DEFAULT_QUOTA_BAR.enabled,
     gemini5h: src.gemini5h !== undefined ? Boolean(src.gemini5h) : DEFAULT_QUOTA_BAR.gemini5h,
     geminiWeekly: src.geminiWeekly !== undefined ? Boolean(src.geminiWeekly) : DEFAULT_QUOTA_BAR.geminiWeekly,
     claude5h: src.claude5h !== undefined ? Boolean(src.claude5h) : DEFAULT_QUOTA_BAR.claude5h,
-    claudeWeekly: src.claudeWeekly !== undefined ? Boolean(src.claudeWeekly) : DEFAULT_QUOTA_BAR.claudeWeekly
+    claudeWeekly: src.claudeWeekly !== undefined ? Boolean(src.claudeWeekly) : DEFAULT_QUOTA_BAR.claudeWeekly,
+    popoverStyle
   };
 }
 
@@ -455,17 +459,162 @@ function parseWorkspaceFromUris(rawUris) {
   return { cwd: preferred, group };
 }
 
-function resolveRootConversationId(conversationId, map = ensureSummariesTableCache().map) {
+function resolveRootConversationId(conversationId, map = ensureSummariesTableCache().map, sqById = null) {
   let cur = String(conversationId || '').trim();
   if (!cur) return '';
+  const sqMap = sqById || ensureSideQuestionIndex(ensureSummariesTableCache()).byId;
   const seen = new Set([cur]);
   for (let i = 0; i < 16; i++) {
-    const parentId = String(map.get(cur)?.parent_conversation_id || '').trim();
+    const parentId = String(map.get(cur)?.parent_conversation_id || sqMap.get(cur)?.parentConversationId || '').trim();
     if (!parentId || seen.has(parentId)) break;
     seen.add(parentId);
     cur = parentId;
   }
   return cur;
+}
+
+let sideQuestionIndexCache = {
+  dirStamp: '',
+  summariesStamp: '',
+  checkedAt: 0,
+  hasFreshOrphans: false,
+  fileMeta: new Map(),
+  byId: new Map(),
+  childrenMap: new Map(),
+  stamp: 'sq:0'
+};
+
+function probeSideQuestionDb(dbPath) {
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    let trajectoryType = 0;
+    try {
+      const meta = db.prepare('SELECT trajectory_type FROM trajectory_meta LIMIT 1').get();
+      trajectoryType = Number(meta?.trajectory_type || 0);
+    } catch {}
+    if (trajectoryType !== 22) {
+      return { isSideQuestion: false, parentConversationId: '', parentStepIndex: -1 };
+    }
+    let parentConversationId = '';
+    let parentStepIndex = -1;
+    try {
+      const ref = db.prepare('SELECT data FROM parent_references ORDER BY idx ASC LIMIT 1').get();
+      if (ref?.data && ref.data.length) {
+        const buf = Buffer.isBuffer(ref.data) ? ref.data : Buffer.from(ref.data);
+        for (const f of parseProtoFields(buf)) {
+          if (f.fieldNo === 6 && f.wireType === 2) {
+            const candidate = f.value.toString('utf8').trim();
+            if (isValidConversationId(candidate)) parentConversationId = candidate;
+          } else if (f.fieldNo === 2 && f.wireType === 0) {
+            parentStepIndex = Number(f.value);
+          }
+        }
+      }
+    } catch {}
+    return {
+      isSideQuestion: Boolean(parentConversationId),
+      parentConversationId,
+      parentStepIndex
+    };
+  } catch {
+    return { isSideQuestion: false, parentConversationId: '', parentStepIndex: -1 };
+  } finally {
+    try { db?.close(); } catch {}
+  }
+}
+
+function ensureSideQuestionIndex(summariesCache = ensureSummariesTableCache()) {
+  if (!fs.existsSync(CONVERSATIONS_DIR)) return sideQuestionIndexCache;
+  let dirStamp = '';
+  try {
+    const st = fs.statSync(CONVERSATIONS_DIR);
+    dirStamp = `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return sideQuestionIndexCache;
+  }
+  const now = Date.now();
+  const summariesStamp = summariesCache?.stamp || '';
+  if (
+    sideQuestionIndexCache.dirStamp === dirStamp &&
+    sideQuestionIndexCache.summariesStamp === summariesStamp &&
+    (!sideQuestionIndexCache.hasFreshOrphans || (now - sideQuestionIndexCache.checkedAt) < 4000)
+  ) {
+    return sideQuestionIndexCache;
+  }
+
+  const sumMap = summariesCache?.map || new Map();
+  const prevMeta = sideQuestionIndexCache.fileMeta;
+  const nextMeta = new Map();
+  const byId = new Map();
+  const childrenMap = new Map();
+  let hasFreshOrphans = false;
+
+  try {
+    const entries = fs.readdirSync(CONVERSATIONS_DIR);
+    for (const file of entries) {
+      if (!file.endsWith('.db')) continue;
+      const cid = file.slice(0, -3);
+      if (!isValidConversationId(cid) || sumMap.has(cid)) continue;
+      const dbPath = path.join(CONVERSATIONS_DIR, file);
+      const fStamp = getFileStamp(dbPath);
+      let entry = prevMeta.get(cid);
+      if (!entry || entry.stamp !== fStamp) {
+        let lastModifiedMs = 0;
+        try { lastModifiedMs = fs.statSync(dbPath).mtimeMs; } catch {}
+        const probed = probeSideQuestionDb(dbPath);
+        entry = {
+          stamp: fStamp,
+          conversationId: cid,
+          isSideQuestion: probed.isSideQuestion,
+          parentConversationId: probed.parentConversationId,
+          parentStepIndex: probed.parentStepIndex,
+          lastModifiedMs
+        };
+      }
+      nextMeta.set(cid, entry);
+      if (entry.isSideQuestion && entry.parentConversationId && entry.parentConversationId !== cid) {
+        byId.set(cid, entry);
+        let list = childrenMap.get(entry.parentConversationId);
+        if (!list) {
+          list = [];
+          childrenMap.set(entry.parentConversationId, list);
+        }
+        list.push(cid);
+      } else if (!entry.isSideQuestion && (now - (entry.lastModifiedMs || 0)) < 300000) {
+        hasFreshOrphans = true;
+      }
+    }
+  } catch {
+    return sideQuestionIndexCache;
+  }
+
+  for (const [, list] of childrenMap.entries()) {
+    list.sort((a, b) => {
+      const ea = byId.get(a);
+      const eb = byId.get(b);
+      return ((ea?.parentStepIndex ?? 0) - (eb?.parentStepIndex ?? 0)) || a.localeCompare(b);
+    });
+  }
+
+  const stamp = byId.size > 0
+    ? 'sq:' + Array.from(byId.values())
+        .map(v => `${v.conversationId.slice(0, 8)}>${v.parentConversationId.slice(0, 8)}`)
+        .sort()
+        .join(',')
+    : 'sq:0';
+
+  sideQuestionIndexCache = {
+    dirStamp,
+    summariesStamp,
+    checkedAt: now,
+    hasFreshOrphans,
+    fileMeta: nextMeta,
+    byId,
+    childrenMap,
+    stamp
+  };
+  return sideQuestionIndexCache;
 }
 
 function ensureSummariesTableCache() {
@@ -625,8 +774,11 @@ export function getConversationModelsFromDb(conversationId, precomputedDbStamp =
   if (!precomputedDbStamp && !fs.existsSync(dbPath)) return null;
 
   const ownDbStamp = precomputedDbStamp || getFileStamp(dbPath);
-  const sumMeta = getSummaryMetaFromSummariesDb(conversationId);
-  const metaSig = buildSumMetaSig(sumMeta);
+  const summariesCache = ensureSummariesTableCache();
+  const sumMeta = summariesCache.map.get(conversationId) || null;
+  const sqMeta = !sumMeta ? (ensureSideQuestionIndex(summariesCache).byId.get(conversationId) || null) : null;
+  const parentSumMeta = sqMeta?.parentConversationId ? (summariesCache.map.get(sqMeta.parentConversationId) || null) : null;
+  const metaSig = `${buildSumMetaSig(sumMeta)}|sq:${sqMeta?.parentConversationId || ''}|p:${parentSumMeta?.cwd || ''}:${parentSumMeta?.group || ''}`;
   const cached = dbSummaryCache.get(conversationId);
   if (cached && cached.ownDbStamp === ownDbStamp) {
     dbSummaryCache.delete(conversationId);
@@ -646,8 +798,10 @@ export function getConversationModelsFromDb(conversationId, precomputedDbStamp =
     const effectiveCreatedAtMs = raw.firstStepMs || sumMeta?.createdAtMs || raw.birthMs || effectiveUpdatedAtMs;
     const summary = buildConversationSummary(conversationId, title, effectiveUpdatedAtMs, raw.invocations, sumMeta, {
       createdAtMs: effectiveCreatedAtMs,
-      cwd: sumMeta?.cwd || '',
-      group: sumMeta?.group || ''
+      cwd: sumMeta?.cwd || parentSumMeta?.cwd || '',
+      group: sumMeta?.group || parentSumMeta?.group || '',
+      parentConversationId: sqMeta?.parentConversationId || '',
+      isSideQuestion: Boolean(sqMeta)
     });
     const refreshed = { ownDbStamp, metaSig, raw, summary };
     dbSummaryCache.set(conversationId, refreshed);
@@ -907,8 +1061,10 @@ export function getConversationModelsFromDb(conversationId, precomputedDbStamp =
     };
     const summary = buildConversationSummary(conversationId, title, effectiveUpdatedAtMs, invocations, sumMeta, {
       createdAtMs: effectiveCreatedAtMs,
-      cwd: sumMeta?.cwd || '',
-      group: sumMeta?.group || ''
+      cwd: sumMeta?.cwd || parentSumMeta?.cwd || '',
+      group: sumMeta?.group || parentSumMeta?.group || '',
+      parentConversationId: sqMeta?.parentConversationId || '',
+      isSideQuestion: Boolean(sqMeta)
     });
     dbSummaryCache.delete(conversationId);
     if (dbSummaryCache.size >= DB_SUMMARY_CACHE_MAX) {
@@ -1009,7 +1165,8 @@ export function buildConversationSummary(conversationId, title, updatedAtMs, inv
 
   return {
     conversationId,
-    parentConversationId: String(sumMeta?.parent_conversation_id || '').trim(),
+    parentConversationId: String(sumMeta?.parent_conversation_id || extraMeta?.parentConversationId || '').trim(),
+    isSideQuestion: Boolean(extraMeta?.isSideQuestion),
     status: sumMeta?.status ?? null,
     title: title || conversationId.slice(0, 8),
     createdAt: new Date(extraMeta?.createdAtMs || updatedAtMs || Date.now()).toISOString(),
@@ -1489,6 +1646,7 @@ export function computeSummaryCostUsd(summary) {
  */
 export function getFleetUsageRollup(conversationId, ownSummary = null, extraChildIds = []) {
   const cache = ensureSummariesTableCache();
+  const sqIndex = ensureSideQuestionIndex(cache);
   const resolvedOwn = ownSummary || (conversationId ? getConversationModelsFromDb(conversationId) : null);
 
   const ownTotals = resolvedOwn?.totals || {};
@@ -1512,12 +1670,21 @@ export function getFleetUsageRollup(conversationId, ownSummary = null, extraChil
   const queue = [];
   const visited = new Set();
   if (conversationId) visited.add(conversationId);
-  for (const cid of (cache.childrenMap.get(conversationId) || [])) {
-    if (cid && !visited.has(cid)) {
-      visited.add(cid);
-      queue.push(cid);
+  const enqueueChildren = (parentCid) => {
+    for (const cid of (cache.childrenMap.get(parentCid) || [])) {
+      if (cid && !visited.has(cid)) {
+        visited.add(cid);
+        queue.push(cid);
+      }
     }
-  }
+    for (const cid of (sqIndex.childrenMap.get(parentCid) || [])) {
+      if (cid && !visited.has(cid)) {
+        visited.add(cid);
+        queue.push(cid);
+      }
+    }
+  };
+  enqueueChildren(conversationId);
   if (Array.isArray(extraChildIds)) {
     for (const cid of extraChildIds) {
       const trimmed = String(cid || '').trim();
@@ -1532,16 +1699,11 @@ export function getFleetUsageRollup(conversationId, ownSummary = null, extraChil
   while (queue.length > 0 && descendantIds.length < 128) {
     const cid = queue.shift();
     descendantIds.push(cid);
-    for (const grand of (cache.childrenMap.get(cid) || [])) {
-      if (grand && !visited.has(grand)) {
-        visited.add(grand);
-        queue.push(grand);
-      }
-    }
+    enqueueChildren(cid);
   }
 
-  const subagents = {
-    count: descendantIds.length,
+  const makeBucket = () => ({
+    count: 0,
     activeCount: 0,
     invocationCount: 0,
     inputTokens: 0,
@@ -1551,13 +1713,18 @@ export function getFleetUsageRollup(conversationId, ownSummary = null, extraChil
     bodyOutputTokens: 0,
     totalTokens: 0,
     estimatedCostUsd: 0
-  };
+  });
+  const subagents = makeBucket();
+  const sideQuestions = makeBucket();
   const childStampParts = [];
 
   for (const childId of descendantIds) {
+    const isSq = sqIndex.byId.has(childId);
+    const bucket = isSq ? sideQuestions : subagents;
+    bucket.count++;
     const childDbPath = path.join(CONVERSATIONS_DIR, `${childId}.db`);
     const childStamp = fs.existsSync(childDbPath) ? getFileStamp(childDbPath) : '0';
-    childStampParts.push(`${childId.slice(0, 8)}:${childStamp}`);
+    childStampParts.push(`${isSq ? 'sq' : 'sw'}:${childId.slice(0, 8)}:${childStamp}`);
     const childSum = childStamp !== '0'
       ? getConversationModelsFromDb(childId, childStamp, cache.stamp)
       : null;
@@ -1569,42 +1736,48 @@ export function getFleetUsageRollup(conversationId, ownSummary = null, extraChil
     const cThink = ct.thinkingTokens || 0;
     const cBody = ct.responseOutputTokens || Math.max(0, cOut - cThink);
     const cTot = ct.totalSessionTokens || (cIn + cCache + cOut);
-    if ((childSum.invocationCount || 0) > 0 || cTot > 0) subagents.activeCount++;
-    subagents.invocationCount += childSum.invocationCount || 0;
-    subagents.inputTokens += cIn;
-    subagents.cacheReadTokens += cCache;
-    subagents.outputTokens += cOut;
-    subagents.thinkingTokens += cThink;
-    subagents.bodyOutputTokens += cBody;
-    subagents.totalTokens += cTot;
-    subagents.estimatedCostUsd += computeSummaryCostUsd(childSum);
+    if ((childSum.invocationCount || 0) > 0 || cTot > 0) bucket.activeCount++;
+    bucket.invocationCount += childSum.invocationCount || 0;
+    bucket.inputTokens += cIn;
+    bucket.cacheReadTokens += cCache;
+    bucket.outputTokens += cOut;
+    bucket.thinkingTokens += cThink;
+    bucket.bodyOutputTokens += cBody;
+    bucket.totalTokens += cTot;
+    bucket.estimatedCostUsd += computeSummaryCostUsd(childSum);
   }
   subagents.estimatedCostUsd = Number(subagents.estimatedCostUsd.toFixed(6));
+  sideQuestions.estimatedCostUsd = Number(sideQuestions.estimatedCostUsd.toFixed(6));
 
-  const teamIn = own.inputTokens + subagents.inputTokens;
-  const teamCache = own.cacheReadTokens + subagents.cacheReadTokens;
-  const teamOut = own.outputTokens + subagents.outputTokens;
+  const teamIn = own.inputTokens + subagents.inputTokens + sideQuestions.inputTokens;
+  const teamCache = own.cacheReadTokens + subagents.cacheReadTokens + sideQuestions.cacheReadTokens;
+  const teamOut = own.outputTokens + subagents.outputTokens + sideQuestions.outputTokens;
   const teamBilledIn = teamIn + teamCache;
   const team = {
-    invocationCount: own.invocationCount + subagents.invocationCount,
+    invocationCount: own.invocationCount + subagents.invocationCount + sideQuestions.invocationCount,
     inputTokens: teamIn,
     cacheReadTokens: teamCache,
     outputTokens: teamOut,
-    thinkingTokens: own.thinkingTokens + subagents.thinkingTokens,
-    bodyOutputTokens: own.bodyOutputTokens + subagents.bodyOutputTokens,
-    totalTokens: own.totalTokens + subagents.totalTokens,
+    thinkingTokens: own.thinkingTokens + subagents.thinkingTokens + sideQuestions.thinkingTokens,
+    bodyOutputTokens: own.bodyOutputTokens + subagents.bodyOutputTokens + sideQuestions.bodyOutputTokens,
+    totalTokens: own.totalTokens + subagents.totalTokens + sideQuestions.totalTokens,
     cacheHitPct: teamBilledIn > 0 ? Number(((teamCache / teamBilledIn) * 100).toFixed(1)) : 0,
-    estimatedCostUsd: Number((own.estimatedCostUsd + subagents.estimatedCostUsd).toFixed(6))
+    estimatedCostUsd: Number((own.estimatedCostUsd + subagents.estimatedCostUsd + sideQuestions.estimatedCostUsd).toFixed(6))
   };
 
-  const stamp = `${cache.stamp}|${own.invocationCount}:${own.totalTokens}|${childStampParts.join(',')}`;
+  const stamp = `${cache.stamp}|${sqIndex.stamp}|${own.invocationCount}:${own.totalTokens}|${childStampParts.join(',')}`;
   return {
     stamp,
-    hasSubagents: descendantIds.length > 0,
-    subagentCount: descendantIds.length,
+    hasSubagents: subagents.count > 0,
+    subagentCount: subagents.count,
+    hasSideQuestions: sideQuestions.count > 0,
+    sideQuestionCount: sideQuestions.count,
+    hasDescendants: descendantIds.length > 0,
+    descendantCount: descendantIds.length,
     descendantIds,
     own,
     subagents,
+    sideQuestions,
     team
   };
 }
@@ -2499,8 +2672,10 @@ export function getSessionTranscriptAnalytics(conversationId, summary = null, op
 
   const subagentCount = fleet?.subagentCount || 0;
   const subagentCostUsd = fleet?.subagents?.estimatedCostUsd || 0;
+  const sideQuestionCount = fleet?.sideQuestionCount || 0;
+  const sideQuestionCostUsd = fleet?.sideQuestions?.estimatedCostUsd || 0;
   const teamEstimatedCostUsd = fleet
-    ? Number((trendBuild.totalCostUsd + subagentCostUsd).toFixed(6))
+    ? Number((trendBuild.totalCostUsd + subagentCostUsd + sideQuestionCostUsd).toFixed(6))
     : trendBuild.totalCostUsd;
 
   const data = {
@@ -2544,6 +2719,14 @@ export function getSessionTranscriptAnalytics(conversationId, summary = null, op
       subagentOutputTokens: fleet?.subagents?.outputTokens || 0,
       subagentThinkingOutputTokens: fleet?.subagents?.thinkingTokens || 0,
       subagentCostUsd,
+      sideQuestionCount,
+      sideQuestionSteps: fleet?.sideQuestions?.invocationCount || 0,
+      sideQuestionTokens: fleet?.sideQuestions?.totalTokens || 0,
+      sideQuestionUncachedInputTokens: fleet?.sideQuestions?.inputTokens || 0,
+      sideQuestionCacheReadTokens: fleet?.sideQuestions?.cacheReadTokens || 0,
+      sideQuestionOutputTokens: fleet?.sideQuestions?.outputTokens || 0,
+      sideQuestionThinkingOutputTokens: fleet?.sideQuestions?.thinkingTokens || 0,
+      sideQuestionCostUsd,
       teamSteps: fleet?.team?.invocationCount ?? steps,
       teamTotalTokens: fleet?.team?.totalTokens ?? (totals.totalSessionTokens || 0),
       teamUncachedInputTokens: fleet?.team?.inputTokens ?? (totals.inputTokens || 0),
@@ -2719,13 +2902,15 @@ export function getFleetHierarchy(conversationId) {
   if (!conversationId || !fs.existsSync(SUMMARIES_DB_PATH)) return empty;
 
   try {
-    const { map: sumMap, childrenMap } = ensureSummariesTableCache();
+    const summariesCache = ensureSummariesTableCache();
+    const { map: sumMap, childrenMap } = summariesCache;
+    const sqIndex = ensureSideQuestionIndex(summariesCache);
 
     let rootId = conversationId;
     const seenUp = new Set([rootId]);
     for (let depth = 0; depth < 6; depth++) {
       const r = sumMap.get(rootId);
-      const pid = String(r?.parent_conversation_id || '').trim();
+      const pid = String(r?.parent_conversation_id || sqIndex.byId.get(rootId)?.parentConversationId || '').trim();
       if (!pid || seenUp.has(pid)) break;
       seenUp.add(pid);
       rootId = pid;
@@ -2737,15 +2922,20 @@ export function getFleetHierarchy(conversationId) {
     while (queue.length > 0 && rawNodes.length < 128) {
       const cid = queue.shift();
       const row = sumMap.get(cid);
+      const sqMeta = sqIndex.byId.get(cid) || null;
       rawNodes.push({
         conversationId: cid,
-        parentConversationId: String(row?.parent_conversation_id || '').trim(),
+        parentConversationId: String(row?.parent_conversation_id || sqMeta?.parentConversationId || '').trim(),
+        isSideQuestion: Boolean(sqMeta),
         dbTitle: String(row?.title || '').trim(),
         dbPreview: String(row?.preview || '').trim(),
         status: row?.status ?? null,
-        lastModifiedMs: row?.lastModifiedMs || 0
+        lastModifiedMs: row?.lastModifiedMs || sqMeta?.lastModifiedMs || 0
       });
-      const kids = childrenMap.get(cid) || [];
+      const kids = [
+        ...(childrenMap.get(cid) || []),
+        ...(sqIndex.childrenMap.get(cid) || [])
+      ];
       for (const kidId of kids) {
         if (kidId && !visited.has(kidId)) {
           visited.add(kidId);
@@ -2754,15 +2944,17 @@ export function getFleetHierarchy(conversationId) {
       }
     }
 
+    const multiParents = new Set([...childrenMap.keys(), ...sqIndex.childrenMap.keys()]);
     const recentMulti = [];
-    for (const [parentId, kids] of childrenMap.entries()) {
-      if (!kids || kids.length === 0) continue;
+    for (const parentId of multiParents) {
+      const kidCount = (childrenMap.get(parentId)?.length || 0) + (sqIndex.childrenMap.get(parentId)?.length || 0);
+      if (kidCount <= 0) continue;
       const pRow = sumMap.get(parentId);
       if (!pRow) continue;
       recentMulti.push({
         conversationId: parentId,
         title: String(pRow.title || parentId.slice(0, 8)),
-        childCount: kids.length,
+        childCount: kidCount,
         lastModifiedMs: pRow.lastModifiedMs || 0
       });
     }
@@ -2780,10 +2972,10 @@ export function getFleetHierarchy(conversationId) {
       parsedTranscripts.push(parsed);
       const dbPath = isValidConversationId(rn.conversationId) ? path.join(CONVERSATIONS_DIR, `${rn.conversationId}.db`) : '';
       const dbSt = dbPath && fs.existsSync(dbPath) ? getFileStamp(dbPath) : '0';
-      nodeSigParts.push(`${rn.conversationId}:${rn.status || ''}:${rn.lastModifiedMs}:${JSON.stringify(rn.dbTitle)}:${JSON.stringify(rn.dbPreview)}:${dbSt}:${parsed?.stamp || '0'}`);
+      nodeSigParts.push(`${rn.conversationId}:${rn.isSideQuestion ? 'sq' : 'sw'}:${rn.status || ''}:${rn.lastModifiedMs}:${JSON.stringify(rn.dbTitle)}:${JSON.stringify(rn.dbPreview)}:${dbSt}:${parsed?.stamp || '0'}`);
     }
     const recentSig = topRecentMulti.map(r => `${r.conversationId}:${r.childCount}:${JSON.stringify(r.title)}`).join(',');
-    const fleetStamp = `${rootId}|${nodeSigParts.join(';')}|${recentSig}`;
+    const fleetStamp = `${rootId}|${sqIndex.stamp}|${nodeSigParts.join(';')}|${recentSig}`;
 
     const cachedFleet = fleetHierarchyCache.get(conversationId);
     if (cachedFleet && cachedFleet.stamp === fleetStamp) {
@@ -2815,15 +3007,17 @@ export function getFleetHierarchy(conversationId) {
       }, 0);
       const ctxUsed = lm?.estimatedContextTokens || ((lm?.inputTokens || 0) + (lm?.cacheReadTokens || 0));
       const ctxMax = lm?.maxContextTokens || 1048576;
+      const isSq = Boolean(rn.isSideQuestion);
       return {
         conversationId: rn.conversationId,
         parentConversationId: rn.parentConversationId,
         isRoot: rn.conversationId === rootId,
+        isSideQuestion: isSq,
         isCurrent: rn.conversationId === conversationId,
         hueIndex: idx,
-        title: sum?.title || rn.dbTitle || rn.conversationId.slice(0, 8),
-        role: subMeta?.role || (rn.conversationId === rootId ? 'Coordinator (主协调器)' : 'Subagent Worker'),
-        typeName: subMeta?.typeName || (rn.conversationId === rootId ? 'coordinator' : 'subagent'),
+        title: sum?.title || rn.dbTitle || (isSq ? `Side Question ${rn.conversationId.slice(0, 6)}` : rn.conversationId.slice(0, 8)),
+        role: subMeta?.role || (rn.conversationId === rootId ? 'Coordinator (主协调器)' : (isSq ? 'Side Question (侧边提问)' : 'Subagent Worker')),
+        typeName: subMeta?.typeName || (rn.conversationId === rootId ? 'coordinator' : (isSq ? 'side_question' : 'subagent')),
         requestedModel: subMeta?.requestedModel || '',
         promptBrief: subMeta?.prompt || '',
         status: rn.status,
@@ -2914,6 +3108,8 @@ export function queryConversationInvocations(conversationId, options = {}) {
   }
 
   let subIdx = 0;
+  let sqIdx = 0;
+  let colorIdx = 0;
   const agents = [];
   const summaryById = new Map();
   const cleanLabel = (raw, fallback) => {
@@ -2933,12 +3129,15 @@ export function queryConversationInvocations(conversationId, options = {}) {
     const sum = getConversationModelsFromDb(nid);
     summaryById.set(nid, sum);
     const isRoot = Boolean(node.isRoot);
-    const badge = isRoot ? '主' : `SW${++subIdx}`;
-    const hueIndex = isRoot ? 0 : subIdx;
-    const rawRole = (node.role && node.role !== 'Subagent Worker') ? node.role : '';
+    const isSideQuestion = !isRoot && Boolean(node.isSideQuestion || node.typeName === 'side_question');
+    const badge = isRoot ? '主' : (isSideQuestion ? `SQ${++sqIdx}` : `SW${++subIdx}`);
+    const hueIndex = isRoot ? 0 : ++colorIdx;
+    const rawRole = (node.role && node.role !== 'Subagent Worker' && node.role !== 'Side Question (侧边提问)') ? node.role : '';
     const label = isRoot
       ? cleanLabel(node.title || sum?.title, '主会话')
-      : cleanLabel(rawRole || node.title || sum?.title, node.role || badge);
+      : isSideQuestion
+        ? cleanLabel(node.title || sum?.title, `Side Question ${sqIdx}`)
+        : cleanLabel(rawRole || node.title || sum?.title, node.role || badge);
     const title = cleanLabel(node.title || sum?.title, label);
     const count = sum?.invocationCount || Number(node.invocationCount || 0);
     agents.push({
@@ -2948,6 +3147,7 @@ export function queryConversationInvocations(conversationId, options = {}) {
       label,
       title,
       isRoot,
+      isSideQuestion,
       isCurrent: nid === cid,
       count
     });
@@ -2996,7 +3196,7 @@ export function queryConversationInvocations(conversationId, options = {}) {
         ...inv,
         seqNum: idx + 1,
         agentId: agent.id,
-        agentKind: agent.isRoot ? 'root' : 'subagent',
+        agentKind: agent.isRoot ? 'root' : (agent.isSideQuestion ? 'side_question' : 'subagent'),
         agentBadge: agent.badge,
         agentHueIndex: agent.hueIndex,
         agentLabel: agent.label,

@@ -771,7 +771,7 @@ export function buildDshBootstrap(conversationId, cfg = getPluginConfig(), prelo
   const headNodes = built?.head?.nodes || [];
   const lastSeq = headNodes.length > 0 ? headNodes[headNodes.length - 1].seq : 0;
   const qb = cfg?.quotaBar || {};
-  const qbSig = `${qb.enabled !== false ? 1 : 0}${qb.gemini5h ? 1 : 0}${qb.geminiWeekly ? 1 : 0}${qb.claude5h ? 1 : 0}${qb.claudeWeekly ? 1 : 0}`;
+  const qbSig = `${qb.enabled !== false ? 1 : 0}${qb.gemini5h ? 1 : 0}${qb.geminiWeekly ? 1 : 0}${qb.claude5h ? 1 : 0}${qb.claudeWeekly ? 1 : 0}:${qb.popoverStyle || 'grid'}`;
   const updSig = `u:${updateStatus?.latestVersion || ''}:${updateStatus?.hasUpdate ? 1 : 0}:${updateStatus?.checkedAtMs || 0}:${updateStatus?.error ? 1 : 0}`;
   const revision = [
     targetId,
@@ -779,6 +779,7 @@ export function buildDshBootstrap(conversationId, cfg = getPluginConfig(), prelo
     sum?.updatedAtMs || 0,
     lastSeq,
     fleetUsage?.subagentCount || 0,
+    fleetUsage?.sideQuestionCount || 0,
     fleetUsage?.team?.totalTokens || 0,
     inflight && !inflight.completed ? `run:${inflight.startedAtMs || 0}` : 'idle',
     cfg?.tpsMode || 'decode',

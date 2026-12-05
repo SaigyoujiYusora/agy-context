@@ -8,8 +8,8 @@
 (function installAgyModelInspectorOverlay() {
   'use strict';
 
-  const VERSION = 'runtime-overlay-v39';
-  const BUILD = '20261121-icon-center-v1';
+  const VERSION = 'runtime-overlay-v44';
+  const BUILD = '20261205-quota-clean-v2';
   function loopbackApiBase(value) {
     try {
       const parsed = new URL(String(value || 'http://127.0.0.1:18922'));
@@ -23,12 +23,14 @@
   }
   const API_BASE = loopbackApiBase(globalThis.__AGY_MODEL_INSPECTOR_RUNTIME_CONFIG__?.apiBase);
   const HOST_ID = 'agy-model-inspector-runtime-overlay';
+  const SIDE_HOST_ID = 'agy-model-inspector-runtime-overlay-side';
   const NATIVE_BADGE_RE = /\/api\/(?:badge|fork-badge)\.svg(?:[?#]|$)/i;
 
   const previousOverlay = globalThis.__AGY_MODEL_INSPECTOR_OVERLAY__;
   if (previousOverlay && (previousOverlay.version !== VERSION || previousOverlay.build !== BUILD)) {
     previousOverlay.stop?.();
     document.getElementById(HOST_ID)?.remove();
+    document.getElementById(SIDE_HOST_ID)?.remove();
     for (const badge of document.querySelectorAll('[data-agy-runtime-reply-badge-bar], [data-agy-runtime-reply-badge], [data-agy-runtime-turn-usage], [data-agy-runtime-fork]')) badge.remove();
   }
   if (previousOverlay?.version === VERSION && previousOverlay?.build === BUILD) {
@@ -36,17 +38,30 @@
     return;
   }
 
+  function createPaneState(kind, hostId, opts) {
+    return {
+      kind,
+      hostId,
+      showQuota: Boolean(opts.showQuota),
+      allowFork: Boolean(opts.allowFork),
+      host: null,
+      shadow: null,
+      footer: null,
+      spacingContainer: null,
+      previousPaddingBottom: '',
+      previousPaddingPriority: '',
+      conversationId: '',
+      tabKind: '',
+      lastRevision: '',
+      lastRenderedRevision: '',
+      lastPayload: null
+    };
+  }
+
   const state = {
     version: VERSION,
-    host: null,
-    shadow: null,
-    footer: null,
-    spacingContainer: null,
-    previousPaddingBottom: '',
-    previousPaddingPriority: '',
-    lastRevision: '',
-    lastRenderedRevision: '',
-    lastPayload: null,
+    main: createPaneState('main', HOST_ID, { showQuota: true, allowFork: true }),
+    side: createPaneState('side', SIDE_HOST_ID, { showQuota: false, allowFork: false }),
     forkRequests: [],
     forkPending: null,
     localQuota: null,
@@ -234,7 +249,7 @@
     }
     .runtime-quota-bar {
       height: 4px;
-      margin: 5px 0 3px;
+      margin: 5px 0 6px;
       border-radius: 3px;
       background: var(--border, #3a3a3a);
       overflow: hidden;
@@ -247,8 +262,108 @@
     }
     .runtime-quota-bar > i.is-warn { background: #f59e0b; }
     .runtime-quota-bar > i.is-crit { background: #ef4444; }
+    .runtime-quota-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .runtime-quota-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+      align-items: center;
+      column-gap: 10px;
+      padding: 1px 0;
+    }
+    .runtime-quota-grid.is-boxed {
+      padding: 4px 8px;
+      border-radius: 7px;
+      background: color-mix(in srgb, var(--foreground, #fff) 3.5%, transparent);
+      border: 1px solid color-mix(in srgb, var(--border, #3a3a3a) 68%, transparent);
+    }
+    .runtime-quota-grid-sep {
+      width: 1px;
+      height: 24px;
+      background: color-mix(in srgb, var(--foreground, #fff) 16%, transparent);
+    }
+    .runtime-quota-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .runtime-quota-cell-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      font-size: 11.5px;
+      line-height: 16px;
+      color: var(--muted-foreground, #969aa6);
+      white-space: nowrap;
+    }
+    .runtime-quota-cell-val {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--foreground, #e6e8ef);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
+    .runtime-quota-cell-val.is-dim {
+      color: var(--muted-foreground, #969aa6);
+      font-weight: 400;
+    }
+    .runtime-quota-cell-bot {
+      font-size: 10.5px;
+      line-height: 14px;
+      color: var(--muted-foreground, #848998);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .runtime-quota-inline {
+      height: 18px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+      align-items: center;
+      column-gap: 8px;
+      font-size: 11px;
+      color: var(--muted-foreground, #969aa6);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .runtime-quota-inline-sep {
+      width: 1px;
+      height: 11px;
+      background: color-mix(in srgb, var(--foreground, #fff) 22%, transparent);
+    }
+    .runtime-quota-inline-l {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 3px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .runtime-quota-inline-r {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 3px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .runtime-quota-inline b {
+      color: var(--foreground, #e6e8ef);
+      font-weight: 500;
+    }
+    .runtime-quota-inline .dim {
+      font-size: 10.5px;
+      color: var(--muted-foreground, #8c91a0);
+    }
     .runtime-quota-sub {
-      padding-top: 3px;
+      height: 18px;
+      line-height: 18px;
       font-size: 11.5px;
       color: var(--muted-foreground, #969aa6);
       display: flex;
@@ -257,38 +372,41 @@
       gap: 8px;
     }
     .runtime-quota-sub strong {
-      color: var(--foreground, #ddd);
+      color: var(--foreground, #e4e6ec);
       font-weight: 500;
+      font-variant-numeric: tabular-nums;
       text-align: right;
       display: inline-flex;
       align-items: center;
       gap: 5px;
+      white-space: nowrap;
     }
     .runtime-quota-conf {
       display: inline-flex;
       align-items: center;
       padding: 0 5px;
-      height: 16px;
+      height: 15px;
       border-radius: 4px;
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 500;
       line-height: 1;
       white-space: nowrap;
     }
     .runtime-quota-conf.is-low {
       color: #fbbf24;
-      background: rgba(245, 158, 11, 0.14);
-      border: 1px solid rgba(245, 158, 11, 0.34);
+      background: rgba(245, 158, 11, 0.15);
     }
     .runtime-quota-conf.is-mid {
       color: #f3f4f6;
-      background: rgba(255, 255, 255, 0.10);
-      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(255, 255, 255, 0.11);
     }
     .runtime-quota-conf.is-high {
       color: #4ade80;
       background: rgba(74, 222, 128, 0.14);
-      border: 1px solid rgba(74, 222, 128, 0.34);
+    }
+    .runtime-quota-conf.is-crit {
+      color: #f87171;
+      background: rgba(239, 68, 68, 0.16);
     }
     .runtime-quota-foot {
       margin-top: 10px;
@@ -301,6 +419,13 @@
       justify-content: space-between;
       align-items: center;
       gap: 8px;
+    }
+    .runtime-quota-foot > span {
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
     }
     .runtime-quota-refresh {
       flex: 0 0 auto;
@@ -331,6 +456,16 @@
     @keyframes agy-quota-spin {
       from { transform: rotate(0deg); }
       to { transform: rotate(360deg); }
+    }
+    :host([data-pane="side"]) .runtime-root {
+      gap: 5px;
+    }
+    :host([data-pane="side"]) .runtime-pill {
+      padding: 0 8px;
+      gap: 5px;
+    }
+    :host([data-pane="side"]) .runtime-pill-wrap[data-key="quota"] {
+      display: none !important;
     }
     @media (max-width: 560px) {
       .runtime-pill { padding: 0 7px; }
@@ -398,7 +533,21 @@
     return match ? decodeURIComponent(match[1]) : '';
   }
 
+  function sideTabFromLocation() {
+    try {
+      const tab = new URL(location.href).searchParams.get('tab') || '';
+      const match = tab.match(/^(side_question|subagent_convo)__([a-zA-Z0-9_-]{1,100})$/);
+      if (!match) return null;
+      const cid = match[2];
+      if (!cid || cid === conversationId()) return null;
+      return { kind: match[1], conversationId: cid };
+    } catch {
+      return null;
+    }
+  }
+
   function normalize(raw) {
+    if (raw && raw.__normalized) return raw;
     const payload = raw && typeof raw === 'object' ? raw : {};
     const summary = payload.summary || payload.selectedConversation || {};
     const totals = summary.totals || payload.totals || {};
@@ -457,22 +606,27 @@
     const subagentSteps = Math.max(0, Math.round(number(sessionStats.subagentSteps, fleet?.subagents?.invocationCount, 0)));
     const subagentTokens = Math.max(0, number(sessionStats.subagentTokens, fleet?.subagents?.totalTokens, 0));
     const subagentUsd = Math.max(0, number(sessionStats.subagentCostUsd, fleet?.subagents?.estimatedCostUsd, 0));
-    const teamTotalTokens = subagentCount > 0
-      ? number(sessionStats.teamTotalTokens, fleet?.team?.totalTokens, ownTotalTokens + subagentTokens)
+    const sideQuestionCount = Math.max(0, Math.round(number(sessionStats.sideQuestionCount, fleet?.sideQuestionCount, 0)));
+    const sideQuestionSteps = Math.max(0, Math.round(number(sessionStats.sideQuestionSteps, fleet?.sideQuestions?.invocationCount, 0)));
+    const sideQuestionTokens = Math.max(0, number(sessionStats.sideQuestionTokens, fleet?.sideQuestions?.totalTokens, 0));
+    const sideQuestionUsd = Math.max(0, number(sessionStats.sideQuestionCostUsd, fleet?.sideQuestions?.estimatedCostUsd, 0));
+    const hasChildren = (subagentCount + sideQuestionCount) > 0;
+    const teamTotalTokens = hasChildren
+      ? number(sessionStats.teamTotalTokens, fleet?.team?.totalTokens, ownTotalTokens + subagentTokens + sideQuestionTokens)
       : ownTotalTokens;
-    const teamUsd = subagentCount > 0
-      ? number(sessionStats.teamEstimatedCostUsd, fleet?.team?.estimatedCostUsd, ownUsd + subagentUsd)
+    const teamUsd = hasChildren
+      ? number(sessionStats.teamEstimatedCostUsd, fleet?.team?.estimatedCostUsd, ownUsd + subagentUsd + sideQuestionUsd)
       : ownUsd;
-    const teamInput = subagentCount > 0
+    const teamInput = hasChildren
       ? number(sessionStats.teamUncachedInputTokens, fleet?.team?.inputTokens, input)
       : input;
-    const teamCacheRead = subagentCount > 0
+    const teamCacheRead = hasChildren
       ? number(sessionStats.teamCacheReadTokens, fleet?.team?.cacheReadTokens, cacheRead)
       : cacheRead;
-    const teamOutput = subagentCount > 0
+    const teamOutput = hasChildren
       ? number(sessionStats.teamOutputTokens, fleet?.team?.outputTokens, output)
       : output;
-    const teamCacheHit = subagentCount > 0
+    const teamCacheHit = hasChildren
       ? number(
           sessionStats.teamCacheHitPct,
           fleet?.team?.cacheHitPct,
@@ -480,6 +634,8 @@
         )
       : cacheHit;
     return {
+      __normalized: true,
+      conversationId: String(payload.conversationId || summary.conversationId || ''),
       payload,
       summary,
       totals,
@@ -511,6 +667,11 @@
       subagentSteps,
       subagentTokens,
       subagentUsd,
+      sideQuestionCount,
+      sideQuestionSteps,
+      sideQuestionTokens,
+      sideQuestionUsd,
+      hasChildren,
       teamTotalTokens,
       teamUsd,
       teamInput,
@@ -520,7 +681,7 @@
       usd: teamUsd,
       quota: payload.quota || state.localQuota || null,
       quotaBar: payload.quotaBar || state.localQuotaBar || null,
-      revision: String(payload.revision || [summary.invocationCount, teamTotalTokens, subagentCount, contextUsed].join(':'))
+      revision: String(payload.revision || [summary.invocationCount, teamTotalTokens, subagentCount, sideQuestionCount, contextUsed].join(':'))
     };
   }
 
@@ -563,37 +724,106 @@
     return `<div class="runtime-progress" role="img" aria-label="上下文已用 ${esc(percent(pct))}，按分类显示"><div class="runtime-progress-used" style="width:${Math.max(0,Math.min(100,pct))}%">${segments}</div></div>`;
   }
 
-  function ensureHost() {
-    const input = document.querySelector('[data-testid="agent-input-box"]');
+  function splitContainers(leftEl, rightEl) {
+    if (!leftEl || !rightEl || leftEl === rightEl) return { leftRoot: document, rightRoot: null };
+    const leftChain = [];
+    for (let n = leftEl; n && n !== document.body; n = n.parentElement) leftChain.push(n);
+    const leftSet = new Set(leftChain);
+    let rightNode = rightEl;
+    while (rightNode && rightNode.parentElement && !leftSet.has(rightNode.parentElement)) {
+      rightNode = rightNode.parentElement;
+    }
+    const lca = rightNode?.parentElement;
+    if (!lca || !leftSet.has(lca)) return { leftRoot: document, rightRoot: null };
+    let leftNode = leftEl;
+    while (leftNode && leftNode.parentElement !== lca) leftNode = leftNode.parentElement;
+    return { leftRoot: leftNode || document, rightRoot: rightNode || null };
+  }
+
+  function getVisibleInputBoxes() {
+    return [...document.querySelectorAll('[data-testid="agent-input-box"]')]
+      .map(el => ({ el, rect: el.getBoundingClientRect() }))
+      .filter(item => item.rect.width > 40 && item.rect.height > 10)
+      .sort((a, b) => a.rect.left - b.rect.left);
+  }
+
+  function resolveSplitPanes(expectSide) {
+    const boxes = getVisibleInputBoxes();
+    if (boxes.length >= 2) {
+      const mainInput = boxes[0].el;
+      const sideInput = boxes[boxes.length - 1].el;
+      const { leftRoot, rightRoot } = splitContainers(mainInput, sideInput);
+      return {
+        mainInput,
+        sideInput: expectSide ? sideInput : null,
+        mainPaneRoot: leftRoot,
+        sidePaneRoot: expectSide ? rightRoot : null
+      };
+    }
+    if (boxes.length === 1) {
+      const mainInput = boxes[0].el;
+      const mainRect = boxes[0].rect;
+      if (expectSide && mainRect.right < innerWidth * 0.78) {
+        const rightResp = [...document.querySelectorAll('[data-testid="agent-response"]')]
+          .find(el => {
+            const r = el.getBoundingClientRect();
+            return r.width > 40 && r.height > 8 && r.left >= mainRect.right - 20;
+          });
+        if (rightResp) {
+          const { leftRoot, rightRoot } = splitContainers(mainInput, rightResp);
+          return { mainInput, sideInput: null, mainPaneRoot: leftRoot, sidePaneRoot: rightRoot };
+        }
+      }
+      return { mainInput, sideInput: null, mainPaneRoot: document, sidePaneRoot: null };
+    }
+    return { mainInput: null, sideInput: null, mainPaneRoot: document, sidePaneRoot: null };
+  }
+
+  function ensurePaneHost(pane, input) {
     const anchor = input?.parentElement;
     const mountParent = anchor?.parentElement;
-    if (!input || !anchor || !mountParent) return null;
-    if (!state.spacingContainer?.contains(input)) {
-      restoreFooterSpacing();
+    if (!input || !anchor || !mountParent) {
+      if (pane.kind === 'side' && pane.host) {
+        for (const popover of pane.host.shadowRoot?.querySelectorAll('.runtime-popover:popover-open') || []) {
+          try { popover.hidePopover(); } catch {}
+        }
+        pane.host.remove();
+        restoreFooterSpacing(pane);
+        pane.host = null;
+        pane.shadow = null;
+        pane.footer = null;
+        pane.lastRenderedRevision = '';
+      }
+      return null;
+    }
+    if (!pane.spacingContainer?.contains(input)) {
+      restoreFooterSpacing(pane);
       let container = mountParent;
       for (let depth = 0; container && container !== document.body && depth < 8; depth++, container = container.parentElement) {
         const padding = parseFloat(getComputedStyle(container).paddingBottom);
         if (padding >= 12 && padding <= 32) {
-          state.spacingContainer = container;
-          state.previousPaddingBottom = container.style.getPropertyValue('padding-bottom');
-          state.previousPaddingPriority = container.style.getPropertyPriority('padding-bottom');
+          pane.spacingContainer = container;
+          pane.previousPaddingBottom = container.style.getPropertyValue('padding-bottom');
+          pane.previousPaddingPriority = container.style.getPropertyPriority('padding-bottom');
           break;
         }
       }
     }
     // Match the pill's lower gap to the upper gap measured from the composer's outer ring.
-    state.spacingContainer?.style.setProperty('padding-bottom', '7px');
-    document.getElementById(`${HOST_ID}-page-style`)?.remove();
-    // Keep one node across React parent replacements. A subtree lookup can miss
-    // the previous mount and create thousands of copies through its own observer.
-    let host = state.host || document.getElementById(HOST_ID);
-    for (const duplicate of document.querySelectorAll(`#${HOST_ID}`)) {
+    pane.spacingContainer?.style.setProperty('padding-bottom', '7px');
+    document.getElementById(`${pane.hostId}-page-style`)?.remove();
+    // Keep one node per pane across React parent replacements.
+    let host = pane.host || document.getElementById(pane.hostId);
+    for (const duplicate of document.querySelectorAll(`#${pane.hostId}`)) {
       if (duplicate !== host) duplicate.remove();
     }
     if (!host) {
       host = document.createElement('div');
-      host.id = HOST_ID;
+      host.id = pane.hostId;
+      host.dataset.pane = pane.kind;
       host.setAttribute('data-agy-runtime-overlay', VERSION);
+    } else if (host.dataset.pane !== pane.kind) {
+      host.dataset.pane = pane.kind;
     }
     // AGY's outer CSS reset overrides normal :host margins across the shadow boundary.
     host.style.margin = '8px auto 0';
@@ -603,29 +833,46 @@
     }
     if (!host.shadowRoot) {
       const shadow = host.attachShadow({ mode: 'open' });
-      shadow.innerHTML = `<style>${STYLE}</style><div class="runtime-root" role="status" aria-label="DSH 会话状态栏">
+      const quotaPillHtml = pane.showQuota
+        ? `<div class="runtime-pill-wrap" data-key="quota"><button class="runtime-pill" type="button" aria-expanded="false"><span class="runtime-icon">${QUOTA_ICON}</span><span class="runtime-label" data-field="quota-label">额度推算</span></button><div class="runtime-popover runtime-popover-quota" data-popover="quota"></div></div>`
+        : '';
+      shadow.innerHTML = `<style>${STYLE}</style><div class="runtime-root" role="status" aria-label="${pane.kind === 'side' ? '侧栏会话状态栏' : 'DSH 会话状态栏'}">
         <div class="runtime-pill-wrap" data-key="session"><button class="runtime-pill" type="button" aria-expanded="false"><span class="runtime-icon">${GAUGE_ICON}</span><span class="runtime-label" data-field="session-label">会话统计</span></button><div class="runtime-popover" data-popover="session"></div></div>
         <div class="runtime-pill-wrap" data-key="tokens"><button class="runtime-pill" type="button" aria-expanded="false"><span class="runtime-icon">${DATABASE_ICON}</span><span class="runtime-label" data-field="tokens-label">Token 用量</span></button><div class="runtime-popover" data-popover="tokens"></div></div>
         <div class="runtime-pill-wrap" data-key="context"><button class="runtime-pill" type="button" aria-expanded="false"><span class="runtime-icon" data-field="context-ring">${contextRing(0)}</span><span class="runtime-label" data-field="context-label">上下文</span></button><div class="runtime-popover" data-popover="context"></div></div>
-        <div class="runtime-pill-wrap" data-key="quota"><button class="runtime-pill" type="button" aria-expanded="false"><span class="runtime-icon">${QUOTA_ICON}</span><span class="runtime-label" data-field="quota-label">额度推算</span></button><div class="runtime-popover runtime-popover-quota" data-popover="quota"></div></div>
+        ${quotaPillHtml}
       </div>`;
       for (const wrap of shadow.querySelectorAll('.runtime-pill-wrap')) bindPopover(wrap);
-      shadow.addEventListener('click', (ev) => {
-        const btn = ev.target?.closest?.('[data-action="quota-refresh"]');
-        if (!btn) return;
-        ev.preventDefault();
-        ev.stopPropagation();
-        triggerRpcQuotaRefresh();
-      });
-      state.shadow = shadow;
+      if (pane.showQuota) {
+        shadow.addEventListener('click', (ev) => {
+          const btn = ev.target?.closest?.('[data-action="quota-refresh"]');
+          if (!btn) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          triggerRpcQuotaRefresh();
+        });
+      }
+      pane.shadow = shadow;
     } else {
       const style = host.shadowRoot.querySelector('style');
       if (style && style.textContent !== STYLE) style.textContent = STYLE;
-      state.shadow = host.shadowRoot;
+      pane.shadow = host.shadowRoot;
     }
-    state.host = host;
-    state.footer = mountParent;
+    pane.host = host;
+    pane.footer = mountParent;
     return host;
+  }
+
+  function closeOtherPopovers(exceptPopover) {
+    for (const root of [state.main.shadow, state.side.shadow]) {
+      if (!root) continue;
+      for (const other of root.querySelectorAll('.runtime-popover:popover-open')) {
+        if (other !== exceptPopover) {
+          try { other.hidePopover(); } catch {}
+          other.parentElement?.querySelector('button')?.setAttribute('aria-expanded', 'false');
+        }
+      }
+    }
   }
 
   function bindPopover(wrap) {
@@ -642,6 +889,7 @@
       for (const other of wrap.getRootNode().querySelectorAll('.runtime-popover:popover-open')) {
         if (other !== popover) other.hidePopover();
       }
+      closeOtherPopovers(popover);
       if (!popover.matches(':popover-open')) popover.showPopover();
       positionPopover(popover, button);
       button.setAttribute('aria-expanded', 'true');
@@ -667,79 +915,98 @@
     popover.style.top = (below ? anchor.bottom + 8 : Math.max(8, anchor.top - size.height - 10)) + 'px';
   }
 
-  function render(payload) {
-    const hadHost = Boolean(state.shadow && state.shadow.host && state.shadow.host.isConnected);
-    const host = ensureHost();
-    if (!host?.shadowRoot) return;
-    if (!hadHost) state.lastRenderedRevision = '';
+  function renderPane(pane, payload) {
+    const expectSide = Boolean(state.side.conversationId || sideTabFromLocation());
+    const layout = resolveSplitPanes(expectSide);
+    const targetInput = pane.kind === 'main' ? layout.mainInput : layout.sideInput;
+    const paneRoot = pane.kind === 'main' ? layout.mainPaneRoot : layout.sidePaneRoot;
+    const hadHost = Boolean(pane.shadow && pane.shadow.host && pane.shadow.host.isConnected);
+    const host = ensurePaneHost(pane, targetInput);
     const model = normalize(payload);
-    state.lastPayload = model;
-    state.lastRevision = model.revision;
-    if (model.revision && state.lastRenderedRevision === model.revision) {
-      hideNativeBadges();
-      injectReplyBadges(model);
-      return;
-    }
-    state.lastRenderedRevision = model.revision || '';
-    const turns = model.turns;
-    const steps = model.steps;
-    const toolMs = model.toolMs;
-    const llmMs = model.llmMs;
-    const ttft = model.ttft;
-    const hasSubagents = model.subagentCount > 0;
-    const totalTokens = hasSubagents ? model.teamTotalTokens : model.ownTotalTokens;
-    const contextPct = model.contextWindow > 0 ? model.contextUsed / model.contextWindow * 100 : 0;
-    const latestName = model.latest.modelDisplayName || model.latest.responseModel || model.latest.sentModel || '未识别模型';
-    const q = host.shadowRoot;
-    const sessionLabel = `${formatInteger(turns)} 轮 ${formatInteger(steps)} 步 · ${formatInteger(model.decodeTps)} tok/s`;
-    const compactUsd = formatUsd(model.teamUsd, false);
-    const detailedUsd = formatUsd(model.teamUsd, true);
-    const shownCacheHit = hasSubagents ? model.teamCacheHit : model.cacheHit;
-    const tokenLabel = `${formatCompact(totalTokens)} tok · 缓存命中 ${percent(shownCacheHit)}${compactUsd ? ` · ${compactUsd}` : ''}`;
-    const contextLabel = `${percent(contextPct)}`;
-    q.querySelector('[data-field="session-label"]').textContent = sessionLabel;
-    q.querySelector('[data-field="tokens-label"]').textContent = tokenLabel;
-    q.querySelector('[data-field="context-label"]').textContent = contextLabel;
-    q.querySelector('[data-field="context-ring"]').innerHTML = contextRing(contextPct);
-    const sessionRows = [
-      ['模型用时', formatDuration(llmMs)],
-      ['工具调用用时', formatDuration(toolMs)],
-      ['首 token 平均 (TTFT)', `${ttft.toFixed(2)} 秒`],
-      ['输出速度', `${formatInteger(model.decodeTps)} tok/s`],
-      ...(hasSubagents ? [['子代理调用', `${formatInteger(model.subagentCount)} 个 (${formatInteger(model.subagentSteps)} 步)`]] : []),
-      ['当前模型', latestName]
-    ];
-    q.querySelector('[data-popover="session"]').innerHTML = `<div class="runtime-popover-header"><span>会话统计</span><strong>${esc(formatInteger(turns))} 轮 ${esc(formatInteger(steps))} 步</strong></div>${rows(sessionRows)}`;
-    const ownDetailedUsd = formatUsd(model.ownUsd, true);
-    const subDetailedUsd = formatUsd(model.subagentUsd, true);
-    const tokenRows = hasSubagents
-      ? [
-          ['当前 Agent', `${formatCompact(model.ownTotalTokens)} tok${ownDetailedUsd ? ` · ${ownDetailedUsd}` : ''}`],
-          [`子 Agent × ${formatInteger(model.subagentCount)}`, `${formatCompact(model.subagentTokens)} tok${subDetailedUsd ? ` · ${subDetailedUsd}` : ''}`],
-          ['缓存命中 (合计)', `${percent(model.teamCacheHit)}（主会话 ${percent(model.cacheHit)}）`],
-          ['未缓存输入 (合计)', `${formatInteger(model.teamInput)} tok`],
-          ['缓存读取 (合计)', `${formatInteger(model.teamCacheRead)} tok`],
-          ['输出 (合计)', `${formatInteger(model.teamOutput)} tok`],
-          ['估算总费用', detailedUsd || '暂不可用']
-        ]
-      : [
-          ['缓存命中', percent(model.cacheHit)],
-          ['未缓存输入', `${formatInteger(model.input)} tok`],
-          ['缓存读取', `${formatInteger(model.cacheRead)} tok`],
-          ['输出', `${formatInteger(model.output)} tok`],
-          ['估算费用', detailedUsd || '暂不可用']
+    if (model.conversationId) pane.conversationId = model.conversationId;
+    pane.lastPayload = model;
+    pane.lastRevision = model.revision;
+
+    if (host?.shadowRoot) {
+      if (!hadHost) pane.lastRenderedRevision = '';
+      if (!model.revision || pane.lastRenderedRevision !== model.revision) {
+        pane.lastRenderedRevision = model.revision || '';
+        const turns = model.turns;
+        const steps = model.steps;
+        const toolMs = model.toolMs;
+        const llmMs = model.llmMs;
+        const ttft = model.ttft;
+        const hasChildren = model.hasChildren;
+        const totalTokens = hasChildren ? model.teamTotalTokens : model.ownTotalTokens;
+        const contextPct = model.contextWindow > 0 ? model.contextUsed / model.contextWindow * 100 : 0;
+        const latestName = model.latest.modelDisplayName || model.latest.responseModel || model.latest.sentModel || '未识别模型';
+        const q = host.shadowRoot;
+        const sessionLabel = `${formatInteger(turns)} 轮 ${formatInteger(steps)} 步 · ${formatInteger(model.decodeTps)} tok/s`;
+        const compactUsd = formatUsd(model.teamUsd, false);
+        const detailedUsd = formatUsd(model.teamUsd, true);
+        const shownCacheHit = hasChildren ? model.teamCacheHit : model.cacheHit;
+        const tokenLabel = `${formatCompact(totalTokens)} tok · 缓存命中 ${percent(shownCacheHit)}${compactUsd ? ` · ${compactUsd}` : ''}`;
+        const contextLabel = `${percent(contextPct)}`;
+        q.querySelector('[data-field="session-label"]').textContent = sessionLabel;
+        q.querySelector('[data-field="tokens-label"]').textContent = tokenLabel;
+        q.querySelector('[data-field="context-label"]').textContent = contextLabel;
+        q.querySelector('[data-field="context-ring"]').innerHTML = contextRing(contextPct);
+        const sessionRows = [
+          ['模型用时', formatDuration(llmMs)],
+          ['工具调用用时', formatDuration(toolMs)],
+          ['首 token 平均 (TTFT)', `${ttft.toFixed(2)} 秒`],
+          ['输出速度', `${formatInteger(model.decodeTps)} tok/s`],
+          ...(model.subagentCount > 0 ? [['子代理调用', `${formatInteger(model.subagentCount)} 个 (${formatInteger(model.subagentSteps)} 步)`]] : []),
+          ...(model.sideQuestionCount > 0 ? [['侧边提问 (Side Q)', `${formatInteger(model.sideQuestionCount)} 个 (${formatInteger(model.sideQuestionSteps)} 步)`]] : []),
+          ['当前模型', latestName]
         ];
-    q.querySelector('[data-popover="tokens"]').innerHTML = `<div class="runtime-popover-header"><span>${hasSubagents ? 'Token 用量 (含子代理)' : 'Token 用量'}</span><strong>${esc(formatInteger(totalTokens))} tok</strong></div>${rows(tokenRows)}`;
-    q.querySelector('[data-popover="context"]').innerHTML = `<div class="runtime-popover-header"><span>上下文用量</span><strong>${esc(percent(contextPct))} · ~${esc(formatCompact(model.contextUsed))} / ${esc(formatCompact(model.contextWindow))}</strong></div>${contextBar(model, contextPct)}${bucketRows(model)}${model.contextEstimateNote ? '<div class="runtime-empty" style="font-size:11px">'+esc(model.contextEstimateNote)+'</div>' : ''}`;
-    renderQuota(q, model);
-    for (const popover of q.querySelectorAll('.runtime-popover:popover-open')) positionPopover(popover, popover.parentElement.querySelector('button'));
-    for (const wrap of q.querySelectorAll('.runtime-pill-wrap')) {
-      const button = wrap.querySelector('button');
-      const k = wrap.dataset.key;
-      button?.setAttribute('title', k === 'session' ? '会话统计' : k === 'tokens' ? 'Token 用量' : k === 'quota' ? '5h / 周额度反推' : '上下文用量');
+        q.querySelector('[data-popover="session"]').innerHTML = `<div class="runtime-popover-header"><span>会话统计</span><strong>${esc(formatInteger(turns))} 轮 ${esc(formatInteger(steps))} 步</strong></div>${rows(sessionRows)}`;
+        const ownDetailedUsd = formatUsd(model.ownUsd, true);
+        const subDetailedUsd = formatUsd(model.subagentUsd, true);
+        const sqDetailedUsd = formatUsd(model.sideQuestionUsd, true);
+        const tokenHeaderTitle = hasChildren
+          ? (model.subagentCount > 0 && model.sideQuestionCount > 0
+              ? 'Token 用量 (含子代理/侧边提问)'
+              : model.sideQuestionCount > 0
+                ? 'Token 用量 (含侧边提问)'
+                : 'Token 用量 (含子代理)')
+          : 'Token 用量';
+        const tokenRows = hasChildren
+          ? [
+              ['当前会话', `${formatCompact(model.ownTotalTokens)} tok${ownDetailedUsd ? ` · ${ownDetailedUsd}` : ''}`],
+              ...(model.subagentCount > 0
+                ? [[`子 Agent × ${formatInteger(model.subagentCount)}`, `${formatCompact(model.subagentTokens)} tok${subDetailedUsd ? ` · ${subDetailedUsd}` : ''}`]]
+                : []),
+              ...(model.sideQuestionCount > 0
+                ? [[`Side Question × ${formatInteger(model.sideQuestionCount)}`, `${formatCompact(model.sideQuestionTokens)} tok${sqDetailedUsd ? ` · ${sqDetailedUsd}` : ''}`]]
+                : []),
+              ['缓存命中 (合计)', `${percent(model.teamCacheHit)}（主会话 ${percent(model.cacheHit)}）`],
+              ['未缓存输入 (合计)', `${formatInteger(model.teamInput)} tok`],
+              ['缓存读取 (合计)', `${formatInteger(model.teamCacheRead)} tok`],
+              ['输出 (合计)', `${formatInteger(model.teamOutput)} tok`],
+              ['估算总费用', detailedUsd || '暂不可用']
+            ]
+          : [
+              ['缓存命中', percent(model.cacheHit)],
+              ['未缓存输入', `${formatInteger(model.input)} tok`],
+              ['缓存读取', `${formatInteger(model.cacheRead)} tok`],
+              ['输出', `${formatInteger(model.output)} tok`],
+              ['估算费用', detailedUsd || '暂不可用']
+            ];
+        q.querySelector('[data-popover="tokens"]').innerHTML = `<div class="runtime-popover-header"><span>${esc(tokenHeaderTitle)}</span><strong>${esc(formatInteger(totalTokens))} tok</strong></div>${rows(tokenRows)}`;
+        q.querySelector('[data-popover="context"]').innerHTML = `<div class="runtime-popover-header"><span>上下文用量</span><strong>${esc(percent(contextPct))} · ~${esc(formatCompact(model.contextUsed))} / ${esc(formatCompact(model.contextWindow))}</strong></div>${contextBar(model, contextPct)}${bucketRows(model)}${model.contextEstimateNote ? '<div class="runtime-empty" style="font-size:11px">'+esc(model.contextEstimateNote)+'</div>' : ''}`;
+        if (pane.showQuota) renderQuota(q, model);
+        for (const popover of q.querySelectorAll('.runtime-popover:popover-open')) positionPopover(popover, popover.parentElement.querySelector('button'));
+        for (const wrap of q.querySelectorAll('.runtime-pill-wrap')) {
+          const button = wrap.querySelector('button');
+          const k = wrap.dataset.key;
+          button?.setAttribute('title', k === 'session' ? '会话统计' : k === 'tokens' ? 'Token 用量' : k === 'quota' ? '5h / 周额度反推' : '上下文用量');
+        }
+      }
     }
-    hideNativeBadges();
-    injectReplyBadges(model);
+
+    if (pane.kind === 'main') hideNativeBadges();
+    if (paneRoot) injectReplyBadges(pane, model, paneRoot);
   }
 
   function hideNativeBadges() {
@@ -780,30 +1047,72 @@
   function formatShortUsd(value) {
     const n = number(value);
     if (!(n > 0)) return '$0';
+    if (n >= 1000) return `$${Math.round(n).toLocaleString('en-US')}`;
     if (n >= 100) return `$${Math.round(n)}`;
     if (n >= 10) return `$${n.toFixed(1)}`;
     return `$${n.toFixed(2)}`;
   }
 
-  function formatCountdown(ms) {
+  function formatCompactUsd(value) {
+    const n = number(value);
+    if (!(n > 0)) return '$0';
+    if (n >= 10000) return `$${(n / 1000).toFixed(1)}k`;
+    if (n >= 1000) return `$${(n / 1000).toFixed(n >= 9950 ? 0 : 1)}k`;
+    return formatShortUsd(n);
+  }
+
+  function formatCompactCalls(value) {
+    const n = Math.max(0, Math.round(number(value)));
+    if (n >= 10000) return `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k`;
+    return formatInteger(n);
+  }
+
+  function formatShortDuration(ms) {
     const totalMin = Math.max(0, Math.round(number(ms) / 60000));
-    if (totalMin < 1) return '即将重置';
+    if (totalMin < 1) return '<1m';
     const d = Math.floor(totalMin / 1440);
     const h = Math.floor((totalMin % 1440) / 60);
     const m = totalMin % 60;
-    if (d > 0) return h > 0 ? `${d}d ${h}h 后重置` : `${d}d 后重置`;
-    if (h > 0) return m > 0 ? `${h}h ${m}m 后重置` : `${h}h 后重置`;
-    return `${m}m 后重置`;
+    if (d > 0) return h > 0 ? `${d}d ${h}h` : `${d}d`;
+    if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    return `${m}m`;
   }
 
-  function formatAgo(ms) {
-    const sec = Math.max(0, Math.round((Date.now() - number(ms)) / 1000));
-    if (sec < 60) return '刚刚更新';
-    const min = Math.floor(sec / 60);
-    if (min < 60) return `${min}分钟前更新`;
-    const hr = Math.floor(min / 60);
-    if (hr < 24) return `${hr}小时前更新`;
-    return `${Math.floor(hr / 24)}天前更新`;
+  function formatCountdown(ms) {
+    const totalMin = Math.max(0, Math.round(number(ms) / 60000));
+    if (totalMin < 1) return '即将重置';
+    return `${formatShortDuration(ms)} 后重置`;
+  }
+
+  function pad2(n) {
+    return String(n).padStart(2, '0');
+  }
+
+  function formatFullDateTime(ms) {
+    const n = number(ms);
+    if (!(n > 0)) return '--';
+    const d = new Date(n);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  }
+
+  function formatShortAtTime(ms, windowType) {
+    const n = number(ms);
+    if (!(n > 0)) return '';
+    const d = new Date(n);
+    const now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    if (sameDay) return windowType === 'weekly' ? `今天 ${hm}` : hm;
+    return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hm}`;
+  }
+
+  function formatNextRefresh(nextMs) {
+    const n = number(nextMs);
+    if (!(n > 0)) return '自动刷新中';
+    const remMs = n - Date.now();
+    if (remMs <= 15000) return '即将自动刷新';
+    if (remMs < 60000) return `${Math.ceil(remMs / 1000)}s 后自动刷新`;
+    return `${formatShortDuration(remMs)} 后自动刷新`;
   }
 
   function detectActiveQuotaPool(model) {
@@ -820,13 +1129,13 @@
     if (state.stopped || state.quotaRefreshing) return;
     state.quotaRefreshing = true;
     state.quotaRefreshNote = '';
-    if (state.shadow && state.lastPayload) renderQuota(state.shadow, state.lastPayload);
+    if (state.main.shadow && state.main.lastPayload) renderQuota(state.main.shadow, state.main.lastPayload);
     try {
       const res = await fetch(`${API_BASE}/api/quota-refresh`, { method: 'POST' });
       const data = res.ok ? await res.json() : null;
       if (data?.quota) {
         state.localQuota = data.quota;
-        if (state.lastPayload) state.lastPayload.quota = data.quota;
+        if (state.main.lastPayload) state.main.lastPayload.quota = data.quota;
       }
       if (data && !data.ok) {
         state.quotaRefreshNote = data.fetched?.error || data.error || '刷新失败';
@@ -835,7 +1144,7 @@
       state.quotaRefreshNote = '连接侧栏服务失败';
     } finally {
       state.quotaRefreshing = false;
-      if (state.shadow && state.lastPayload) renderQuota(state.shadow, state.lastPayload);
+      if (state.main.shadow && state.main.lastPayload) renderQuota(state.main.shadow, state.main.lastPayload);
     }
   }
 
@@ -847,7 +1156,37 @@
     return win.latest?.exactFraction ? `${v.toFixed(1)}%` : `${Math.round(v)}%`;
   }
 
-  function renderQuotaWindowBlock(title, win) {
+  function buildDepletionRowHtml(win) {
+    const dep = win?.depletion;
+    if (!dep || dep.status === 'unstarted' || dep.status === 'expired') {
+      return '<div class="runtime-quota-sub"><span>预计用完</span><strong>暂无速率</strong></div>';
+    }
+    if (dep.status === 'insufficient') {
+      return `<div class="runtime-quota-sub" title="${esc(`当前已消耗 ${dep.usedPct ?? 0}%，满 1% 后推算耗尽时间`)}"><span>预计用完</span><strong>待消耗 ≥1%</strong></div>`;
+    }
+    if (dep.status === 'exhausted') {
+      return '<div class="runtime-quota-sub"><span>预计用完</span><strong><span class="runtime-quota-conf is-crit">已用完</span></strong></div>';
+    }
+    if (dep.status === 'predicted') {
+      const ratePart = `本周期均速 ${dep.pctPerHour}%/h${dep.usdPerHour > 0 ? `（~${formatShortUsd(dep.usdPerHour)}/h）` : ''}`;
+      const fullAt = formatFullDateTime(dep.exhaustAtMs);
+      const tip = dep.beforeReset
+        ? `${ratePart}，预计 ${fullAt} 用完，早于重置 ${formatShortDuration(dep.marginBeforeResetMs)}`
+        : `${ratePart}，按当前节奏预计 ${fullAt} 用完，晚于重置`;
+      if (dep.beforeReset) {
+        const atStr = formatShortAtTime(dep.exhaustAtMs, win.windowType);
+        const badgeCls = dep.urgency === 'critical' ? 'is-crit' : 'is-low';
+        const badgeTxt = dep.urgency === 'critical' ? '即将耗尽' : '早于重置';
+        const val = `约 ${formatShortDuration(dep.etaMs)}${atStr ? ` (${atStr})` : ''}`;
+        return `<div class="runtime-quota-sub" title="${esc(tip)}"><span>预计用完</span><strong>${esc(val)}<span class="runtime-quota-conf ${badgeCls}">${badgeTxt}</span></strong></div>`;
+      }
+      const val = dep.etaMs > 30 * 86400000 ? '' : `约 ${formatShortDuration(dep.etaMs)}`;
+      return `<div class="runtime-quota-sub" title="${esc(tip)}"><span>预计用完</span><strong>${esc(val)}<span class="runtime-quota-conf is-high">重置前够用</span></strong></div>`;
+    }
+    return '<div class="runtime-quota-sub"><span>预计用完</span><strong>暂无速率</strong></div>';
+  }
+
+  function renderQuotaWindowBlock(title, win, popoverStyle = 'grid') {
     if (!win || !win.sampled) {
       return `<div class="runtime-row"><span>${esc(title)}</span><strong>未采样</strong></div>`;
     }
@@ -861,39 +1200,99 @@
         : '尚未计费';
     const usage = win.liveUsage || { usd: 0, totalTokens: 0, calls: 0 };
     const est = win.estimate;
-    const prevEst = win.previousCycleEstimate;
-    const buildEstHtml = (e, prefix = '') => {
-      if (e?.status === 'estimated') {
-        const fallbackTier = e.maxUsedPctObserved >= 10 ? 'high' : e.maxUsedPctObserved >= 3 ? 'mid' : 'low';
-        const tier = e.confidenceTier === 'high' || e.confidenceTier === 'mid' || e.confidenceTier === 'low'
-          ? e.confidenceTier
-          : fallbackTier;
-        const confLabel = tier === 'high' ? '高置信' : tier === 'mid' ? '收敛中' : '样本偏少';
-        const confTip = `${prefix}已观测最高消耗 ${e.maxUsedPctObserved ?? '?'}%，估算误差约 ±${e.relErrPct ?? '?'}%`;
-        return `${esc(`~${formatShortUsd(e.estTotalUsd)} (${formatShortUsd(e.lowUsd)}–${formatShortUsd(e.highUsd)})`)}<span class="runtime-quota-conf is-${tier}" title="${esc(confTip)}">${esc(confLabel)}</span>`;
-      }
-      if (e?.status === 'lower_bound') {
-        return `${esc(`> ${formatShortUsd(e.minBoundUsd)}`)}<span class="runtime-quota-conf is-low" title="当前仍为 100% 满额，仅能确定总额下界">仅下界</span>`;
-      }
-      return esc('待消耗 ≥1%');
+    const isIdleWindow = !win.expired && !win.latest?.resetAtMs && !(usage.calls > 0) && !est;
+    if (isIdleWindow) {
+      return `
+        <div class="runtime-row"><span>${esc(title)}</span><strong>剩 ${esc(leftPctLabel)} (${esc(resetText)})</strong></div>
+        <div class="runtime-quota-bar"><i class="${barClass}" style="width:${Math.max(0, Math.min(100, leftPct))}%"></i></div>
+        <div class="runtime-quota-rows">
+          <div class="runtime-quota-inline">
+            <span class="runtime-quota-inline-l">本周期暂无调用</span>
+            <span class="runtime-quota-inline-sep" aria-hidden="true"></span>
+            <span class="runtime-quota-inline-r">待消耗 ≥1%</span>
+          </div>
+        </div>
+      `;
+    }
+
+    const estTierInfo = (e) => {
+      const fallbackTier = e.maxUsedPctObserved >= 10 ? 'high' : e.maxUsedPctObserved >= 3 ? 'mid' : 'low';
+      const tier = e.confidenceTier === 'high' || e.confidenceTier === 'mid' || e.confidenceTier === 'low'
+        ? e.confidenceTier
+        : fallbackTier;
+      const confLabel = tier === 'high' ? '高置信' : tier === 'mid' ? '收敛中' : '样本偏少';
+      const confTip = `已观测最高消耗 ${e.maxUsedPctObserved ?? '?'}%，估算误差约 ±${e.relErrPct ?? '?'}%`;
+      return { tier, confLabel, confTip };
     };
-    const hasPrev = prevEst?.status === 'estimated';
-    const estHtml = buildEstHtml(est, hasPrev ? '本周期' : '');
-    const prevRowHtml = hasPrev
-      ? `<div class="runtime-quota-sub"><span>上周期推算</span><strong>${buildEstHtml(prevEst, '上周期')}</strong></div>`
-      : '';
-    const spendLine = usage.calls > 0
-      ? `~${formatShortUsd(usage.usd)} · ${formatCompact(usage.totalTokens)} tok (${formatInteger(usage.calls)}次)`
+
+    const spendTip = usage.calls > 0
+      ? `本周期实耗 ~${formatShortUsd(usage.usd)} · ${formatCompact(usage.totalTokens)} tok (${formatInteger(usage.calls)}次)`
       : '本周期暂无调用';
-    const projLine = est?.status === 'estimated' && est.projectedLeftPct !== null && !win.expired && Math.abs(est.projectedLeftPct - leftPct) >= 0.8
-      ? ` · 估剩 ${est.projectedLeftPct.toFixed(1)}%`
-      : '';
+    const depRowHtml = buildDepletionRowHtml(win);
+
+    let metricsHtml = '';
+    if (popoverStyle === 'inline') {
+      const leftInner = usage.calls > 0
+        ? `耗 <b>~${esc(formatCompactUsd(usage.usd))}</b><span class="dim">${esc(formatCompact(usage.totalTokens))}·${esc(formatCompactCalls(usage.calls))}次</span>`
+        : '本周期暂无调用';
+      let rightInner = '待消耗 ≥1%';
+      let rightTip = '';
+      if (est?.status === 'estimated') {
+        const { tier, confLabel, confTip } = estTierInfo(est);
+        rightTip = `推算总额度 ~${formatShortUsd(est.estTotalUsd)} (${formatShortUsd(est.lowUsd)}–${formatShortUsd(est.highUsd)}) · ${confTip}`;
+        rightInner = `额 <b>~${esc(formatCompactUsd(est.estTotalUsd))}</b><span class="dim">±${esc(est.relErrPct ?? '?')}%</span><span class="runtime-quota-conf is-${tier}">${esc(confLabel)}</span>`;
+      } else if (est?.status === 'lower_bound') {
+        rightTip = '当前仍为 100% 满额，仅能确定总额下界';
+        rightInner = `额 <b>&gt;${esc(formatCompactUsd(est.minBoundUsd))}</b><span class="runtime-quota-conf is-low">仅下界</span>`;
+      }
+      metricsHtml = `
+        <div class="runtime-quota-inline">
+          <span class="runtime-quota-inline-l" title="${esc(spendTip)}">${leftInner}</span>
+          <span class="runtime-quota-inline-sep" aria-hidden="true"></span>
+          <span class="runtime-quota-inline-r" title="${esc(rightTip)}">${rightInner}</span>
+        </div>
+      `;
+    } else {
+      const gridCls = popoverStyle === 'grid_box' ? 'runtime-quota-grid is-boxed' : 'runtime-quota-grid';
+      const leftTopVal = usage.calls > 0 ? `~${formatShortUsd(usage.usd)}` : '$0';
+      const leftBot = usage.calls > 0
+        ? `${formatCompact(usage.totalTokens)} tok · ${formatInteger(usage.calls)}次`
+        : '本周期暂无调用';
+      let rightTopHtml = '<span class="runtime-quota-cell-val is-dim">待消耗 ≥1%</span>';
+      let rightBotText = '样本积累中';
+      let rightTip = '';
+      if (est?.status === 'estimated') {
+        const { tier, confLabel, confTip } = estTierInfo(est);
+        rightTip = confTip;
+        rightTopHtml = `<span class="runtime-quota-cell-val">~${esc(formatShortUsd(est.estTotalUsd))}<span class="runtime-quota-conf is-${tier}">${esc(confLabel)}</span></span>`;
+        rightBotText = `${formatShortUsd(est.lowUsd)}–${formatShortUsd(est.highUsd)}`;
+      } else if (est?.status === 'lower_bound') {
+        rightTip = '当前仍为 100% 满额，仅能确定总额下界';
+        rightTopHtml = `<span class="runtime-quota-cell-val">&gt; ${esc(formatShortUsd(est.minBoundUsd))}<span class="runtime-quota-conf is-low">仅下界</span></span>`;
+        rightBotText = '满额推算下界';
+      }
+      metricsHtml = `
+        <div class="${gridCls}">
+          <div class="runtime-quota-cell" title="${esc(spendTip)}">
+            <div class="runtime-quota-cell-top"><span>消耗</span><span class="runtime-quota-cell-val">${esc(leftTopVal)}</span></div>
+            <div class="runtime-quota-cell-bot">${esc(leftBot)}</div>
+          </div>
+          <span class="runtime-quota-grid-sep" aria-hidden="true"></span>
+          <div class="runtime-quota-cell" title="${esc(rightTip)}">
+            <div class="runtime-quota-cell-top"><span>预估</span>${rightTopHtml}</div>
+            <div class="runtime-quota-cell-bot">${esc(rightBotText)}</div>
+          </div>
+        </div>
+      `;
+    }
+
     return `
-      <div class="runtime-row"><span>${esc(title)}</span><strong>剩 ${esc(leftPctLabel)}${esc(projLine)} (${esc(resetText)})</strong></div>
+      <div class="runtime-row"><span>${esc(title)}</span><strong>剩 ${esc(leftPctLabel)} (${esc(resetText)})</strong></div>
       <div class="runtime-quota-bar"><i class="${barClass}" style="width:${Math.max(0, Math.min(100, leftPct))}%"></i></div>
-      <div class="runtime-quota-sub"><span>本周期实耗</span><strong>${esc(spendLine)}</strong></div>
-      <div class="runtime-quota-sub"><span>${hasPrev ? '本周期推算' : '推算总额度'}</span><strong>${estHtml}</strong></div>
-      ${prevRowHtml}
+      <div class="runtime-quota-rows">
+        ${metricsHtml}
+        ${depRowHtml}
+      </div>
     `;
   }
 
@@ -966,7 +1365,7 @@
     const refreshBtn = `<button type="button" class="runtime-quota-refresh${state.quotaRefreshing ? ' is-spinning' : ''}" data-action="quota-refresh" title="${state.quotaRefreshing ? '正在刷新…' : '立即刷新'}" aria-label="立即刷新"${state.quotaRefreshing ? ' disabled' : ''}>${REFRESH_ICON}</button>`;
     if (!quota || !quota.hasSamples) {
       labelEl.textContent = state.quotaRefreshing ? '刷新中…' : '额度推算';
-      const emptyFoot = state.quotaRefreshing ? '正在刷新…' : '活跃 5m / 空闲 30–60m 自动刷新 · 等待首次更新';
+      const emptyFoot = state.quotaRefreshing ? '正在刷新…' : '上次更新 -- · 等待首次刷新';
       popEl.innerHTML = `<div class="runtime-empty" style="padding-top:0">正在等待首次额度读取，结合本地调用记录自动反推 5h 与周总额度。</div><div class="runtime-quota-foot"><span>${esc(emptyFoot)}</span>${refreshBtn}</div>`;
       return;
     }
@@ -978,24 +1377,26 @@
 
     labelEl.textContent = formatQuotaPillLabel(quota, quotaBar, activePoolKey);
 
+    const popoverStyle = ['grid', 'grid_box', 'inline'].includes(quotaBar?.popoverStyle) ? quotaBar.popoverStyle : 'grid';
     const renderPoolSection = (pool, isActive) => {
       if (!pool || (!pool.fiveHour?.sampled && !pool.weekly?.sampled)) return '';
       return `<div class="runtime-quota-section">
         <div class="runtime-quota-pool-title"><span>${esc(pool.label || 'Pool')}</span>${isActive ? '<span class="runtime-quota-badge">当前模型池</span>' : ''}</div>
-        ${renderQuotaWindowBlock('5h 额度', pool.fiveHour)}
-        ${renderQuotaWindowBlock('周额度', pool.weekly)}
+        ${renderQuotaWindowBlock('5h 额度', pool.fiveHour, popoverStyle)}
+        ${renderQuotaWindowBlock('周额度', pool.weekly, popoverStyle)}
       </div>`;
     };
 
+    const lastAtMs = quota.lastCheckedAtMs || quota.lastSampledAtMs;
     const footNote = state.quotaRefreshing
       ? '正在刷新…'
       : state.quotaRefreshNote
         ? `刷新提示：${state.quotaRefreshNote}`
-        : `活跃 5m / 空闲 30–60m 自动刷新 · ${formatAgo(quota.lastSampledAtMs)}`;
+        : `上次更新 ${formatFullDateTime(lastAtMs)} · ${formatNextRefresh(quota.nextRefreshAtMs)}`;
     popEl.innerHTML =
       renderPoolSection(activePool, true) +
       renderPoolSection(otherPool, false) +
-      `<div class="runtime-quota-foot"><span>${esc(footNote)}</span>${refreshBtn}</div>`;
+      `<div class="runtime-quota-foot"><span title="${esc(footNote)}">${esc(footNote)}</span>${refreshBtn}</div>`;
   }
 
   // DSH ContextMeter.tsx: r=5.5, 14px viewBox, a round-capped 2px arc.
@@ -1021,8 +1422,9 @@
     return null;
   }
 
-  function injectReplyBadges(model) {
-    const responses = [...document.querySelectorAll('[data-testid="agent-response"]')];
+  function injectReplyBadges(pane, model, paneRoot) {
+    if (!paneRoot || typeof paneRoot.querySelectorAll !== 'function') return;
+    const responses = [...paneRoot.querySelectorAll('[data-testid="agent-response"]')];
     const trends = model.analytics.trends || [];
     const totalTurns = Number(model.analytics.sessionStats?.turns || 0);
     const byIndex = new Map(trends.map(t => [Number(t.idx) - 1, t]));
@@ -1033,10 +1435,13 @@
         if (row) target._agyActionRow = row;
       }
       if (!row) continue;
+      if (!pane.allowFork) {
+        for (const strayFork of row.querySelectorAll('[data-agy-runtime-fork]')) strayFork.remove();
+      }
       const legacy = [...target.querySelectorAll('img')].find(img => /\/api\/badge\.svg/.test(img.src));
       const legacyIndex = legacy ? new URL(legacy.src).searchParams.get('idx') : null;
       let turn = legacyIndex !== null ? byIndex.get(Number(legacyIndex))?.turn : null;
-      if (!turn && target.parentElement.dataset.turnContent === 'latest') turn = totalTurns;
+      if (!turn && target.parentElement?.dataset?.turnContent === 'latest') turn = totalTurns;
       if (!turn && responses.length === totalTurns) turn = responseIndex + 1;
       // Avoid assigning a guessed total to a virtualized historical reply.
       if (!turn) continue;
@@ -1051,12 +1456,15 @@
       if (!host) {
         host = document.createElement('span');
         host.setAttribute('data-agy-runtime-turn-usage', String(turn));
+        host.dataset.agyPane = pane.kind;
         row.appendChild(host);
         const shadow = host.attachShadow({mode:'open'});
         shadow.innerHTML = '<style>' + STYLE + ':host{display:inline-flex;width:auto;flex:0 0 auto;height:24px;margin-left:2px;contain:none;font-size:12px}.runtime-pill{border:0;background:transparent;padding:0 5px;height:24px;gap:5px;max-width:none;color:var(--secondary-foreground,var(--muted-foreground,#aaa))}.runtime-pill:hover,.runtime-pill[aria-expanded=true]{background:var(--muted,rgba(128,128,128,.13))}.runtime-popover{width:min(520px,calc(100vw - 24px));padding:18px 20px;border-radius:14px}.runtime-row{font-size:14px;align-items:baseline}.runtime-row strong{max-width:74%;overflow-wrap:anywhere;white-space:normal}.runtime-popover-header{font-size:15px}.runtime-popover-header>span{display:flex;align-items:center;gap:8px}</style><span class="runtime-pill-wrap"><button type="button" class="runtime-pill" aria-label="本轮用量" aria-expanded="false">' + DATABASE_ICON + '<span class="runtime-label"></span></button><div popover="manual" class="runtime-popover"></div></span>';
         bindPopover(shadow.querySelector('.runtime-pill-wrap'));
+      } else {
+        host.dataset.agyPane = pane.kind;
       }
-      const boundKey = `${model.revision || ''}:${turn}:${total}:${records.length}`;
+      const boundKey = `${pane.kind}:${pane.conversationId || ''}:${model.revision || ''}:${turn}:${total}:${records.length}`;
       if (host.dataset.agyBoundKey !== boundKey) {
         host.dataset.agyBoundKey = boundKey;
         const providerLabel = value => value === 'API_PROVIDER_GOOGLE_GEMINI' ? 'Google Gemini' : String(value || '').replace(/^API_PROVIDER_/, '').replaceAll('_', ' ');
@@ -1074,7 +1482,9 @@
         const popup = q.querySelector('.runtime-popover');
         if (popup.matches(':popover-open')) positionPopover(popup, q.querySelector('button'));
       }
-      ensureForkButton(row, turn);
+      if (pane.allowFork) {
+        ensureForkButton(row, turn);
+      }
     }
   }
 
@@ -1129,7 +1539,11 @@
   }
 
   function refresh() {
-    ensureHost();
+    const layout = resolveSplitPanes(Boolean(state.side.conversationId || sideTabFromLocation()));
+    ensurePaneHost(state.main, layout.mainInput);
+    if (state.side.conversationId) {
+      ensurePaneHost(state.side, layout.sideInput);
+    }
     hideNativeBadges();
   }
 
@@ -1137,32 +1551,94 @@
     if (state.stopped) return;
     if (payload?.quota) state.localQuota = payload.quota;
     if (payload?.quotaBar) state.localQuotaBar = payload.quotaBar;
-    render(payload);
+    renderPane(state.main, payload);
   }
 
   function tick(expectedRevision) {
     if (state.stopped) return { needUpdate: false };
-    if (!state.lastPayload || (expectedRevision && state.lastRevision !== expectedRevision)) {
+    if (!state.main.lastPayload || (expectedRevision && state.main.lastRevision !== expectedRevision)) {
       return { needUpdate: true };
     }
-    render(state.lastPayload);
+    renderPane(state.main, state.main.lastPayload);
     return { needUpdate: false };
   }
 
-  function restoreFooterSpacing() {
-    const container = state.spacingContainer;
+  function updateSide(payload, meta = {}) {
+    if (state.stopped) return;
+    const nextCid = String(meta?.conversationId || payload?.conversationId || '');
+    const nextKind = String(meta?.kind || '');
+    if (!nextCid) {
+      clearSide();
+      return;
+    }
+    if (state.side.conversationId && state.side.conversationId !== nextCid) {
+      state.side.lastRenderedRevision = '';
+    }
+    state.side.conversationId = nextCid;
+    state.side.tabKind = nextKind;
+    renderPane(state.side, payload);
+  }
+
+  function tickSide(sideCid, expectedRevision, kind = '') {
+    if (state.stopped) return { needUpdate: false };
+    const cid = String(sideCid || '');
+    if (!cid) {
+      clearSide();
+      return { needUpdate: false };
+    }
+    if (
+      !state.side.lastPayload ||
+      state.side.conversationId !== cid ||
+      (expectedRevision && state.side.lastRevision !== expectedRevision)
+    ) {
+      return { needUpdate: true };
+    }
+    state.side.tabKind = String(kind || state.side.tabKind || '');
+    renderPane(state.side, state.side.lastPayload);
+    return { needUpdate: false };
+  }
+
+  function clearSide() {
+    const host = state.side.host || document.getElementById(SIDE_HOST_ID);
+    if (host) {
+      for (const popover of host.shadowRoot?.querySelectorAll('.runtime-popover:popover-open') || []) {
+        try { popover.hidePopover(); } catch {}
+      }
+      host.remove();
+    }
+    restoreFooterSpacing(state.side);
+    for (const badge of document.querySelectorAll('[data-agy-runtime-turn-usage][data-agy-pane="side"]')) {
+      for (const popover of badge.shadowRoot?.querySelectorAll('.runtime-popover:popover-open') || []) {
+        try { popover.hidePopover(); } catch {}
+      }
+      badge.remove();
+    }
+    state.side.host = null;
+    state.side.shadow = null;
+    state.side.footer = null;
+    state.side.conversationId = '';
+    state.side.tabKind = '';
+    state.side.lastRevision = '';
+    state.side.lastRenderedRevision = '';
+    state.side.lastPayload = null;
+  }
+
+  function restoreFooterSpacing(pane) {
+    const target = pane || state.main;
+    const container = target.spacingContainer;
     if (container && container.style.paddingBottom === '7px') {
-      if (state.previousPaddingBottom) container.style.setProperty('padding-bottom', state.previousPaddingBottom, state.previousPaddingPriority);
+      if (target.previousPaddingBottom) container.style.setProperty('padding-bottom', target.previousPaddingBottom, target.previousPaddingPriority);
       else container.style.removeProperty('padding-bottom');
     }
-    state.spacingContainer = null;
+    target.spacingContainer = null;
   }
 
   function stop() {
     state.stopped = true;
     document.getElementById('agy-quota-autoscan-cloak')?.remove();
-    restoreFooterSpacing();
-    for (const host of [state.host, ...document.querySelectorAll('[data-agy-runtime-turn-usage], [data-agy-runtime-fork]')]) {
+    restoreFooterSpacing(state.main);
+    restoreFooterSpacing(state.side);
+    for (const host of [state.main.host, state.side.host, ...document.querySelectorAll('[data-agy-runtime-turn-usage], [data-agy-runtime-fork]')]) {
       for (const popover of host?.shadowRoot?.querySelectorAll('.runtime-popover:popover-open') || []) popover.hidePopover();
     }
   }
@@ -1175,6 +1651,9 @@
     refresh,
     update,
     tick,
+    updateSide,
+    tickSide,
+    clearSide,
     stop,
     drainForkRequests: () => state.forkRequests.splice(0),
     drainQuotaSamples: () => [],

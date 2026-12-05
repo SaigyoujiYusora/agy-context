@@ -95,6 +95,8 @@
     return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
   }
 
+  const VALID_CONVERSATION_ID_RE = /^[a-zA-Z0-9_-]{1,100}$/;
+
   function extractConversationId(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return '';
     try {
@@ -103,9 +105,28 @@
       if (!isLoopbackHost(parsed.hostname)) return '';
       if (parsed.port === String(API_PORT)) return '';
       const match = parsed.pathname.match(/^\/c\/([^/]+)/);
-      return match ? decodeURIComponent(match[1]) : '';
+      const cid = match ? decodeURIComponent(match[1]) : '';
+      return VALID_CONVERSATION_ID_RE.test(cid) ? cid : '';
     } catch {
       return '';
+    }
+  }
+
+  function extractSideTab(rawUrl, mainCid = '') {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+      if (!isLoopbackHost(parsed.hostname)) return null;
+      if (parsed.port === String(API_PORT)) return null;
+      const tab = parsed.searchParams.get('tab') || '';
+      const match = tab.match(/^(side_question|subagent_convo)__([a-zA-Z0-9_-]{1,100})$/);
+      if (!match) return null;
+      const conversationId = match[2];
+      if (!VALID_CONVERSATION_ID_RE.test(conversationId) || conversationId === mainCid) return null;
+      return { kind: match[1], conversationId };
+    } catch {
+      return null;
     }
   }
 
@@ -185,14 +206,25 @@
     await execInMainFrame(wc, expression);
   }
 
-  async function syncOverlay(wc, payload, overlayVersion) {
+  async function syncOverlay(wc, payload, sideState, overlayVersion) {
     const versionLiteral = JSON.stringify(overlayVersion);
-    const body = payload?.unchanged
-      ? `const tickRes=typeof overlay.tick==='function'?overlay.tick(${JSON.stringify(payload.revision || '')}):{needUpdate:true};return{needInject:false,needUpdate:Boolean(tickRes?.needUpdate),forkRequests:typeof overlay.drainForkRequests==='function'?overlay.drainForkRequests():[],quotaSamples:typeof overlay.drainQuotaSamples==='function'?overlay.drainQuotaSamples():[]};`
-      : `overlay.update(${JSON.stringify(payload)});return{needInject:false,needUpdate:false,forkRequests:typeof overlay.drainForkRequests==='function'?overlay.drainForkRequests():[],quotaSamples:typeof overlay.drainQuotaSamples==='function'?overlay.drainQuotaSamples():[]};`;
-    const expression = `(()=>{const overlay=globalThis.__AGY_MODEL_INSPECTOR_OVERLAY__;if(!overlay||overlay.version!==${versionLiteral})return{needInject:true,needUpdate:false,forkRequests:[],quotaSamples:[]};${body}})()`;
+    const mainStep = payload?.unchanged
+      ? `const tickRes=typeof overlay.tick==='function'?overlay.tick(${JSON.stringify(payload.revision || '')}):{needUpdate:true};needUpdate=Boolean(tickRes?.needUpdate);`
+      : payload
+        ? `overlay.update(${JSON.stringify(payload)});`
+        : '';
+    const sideStep = !sideState
+      ? `if(typeof overlay.clearSide==='function')overlay.clearSide();`
+      : sideState.payload?.unchanged
+        ? `const sideTick=typeof overlay.tickSide==='function'?overlay.tickSide(${JSON.stringify(sideState.conversationId)},${JSON.stringify(sideState.payload.revision || '')},${JSON.stringify(sideState.kind || '')}):{needUpdate:true};needSideUpdate=Boolean(sideTick?.needUpdate);`
+        : sideState.payload
+          ? `if(typeof overlay.updateSide==='function')overlay.updateSide(${JSON.stringify(sideState.payload)},${JSON.stringify({ conversationId: sideState.conversationId, kind: sideState.kind })});`
+          : '';
+    const expression = `(()=>{const overlay=globalThis.__AGY_MODEL_INSPECTOR_OVERLAY__;if(!overlay||overlay.version!==${versionLiteral})return{needInject:true,needUpdate:false,needSideUpdate:false,forkRequests:[],quotaSamples:[]};let needUpdate=false,needSideUpdate=false;${mainStep}${sideStep}return{needInject:false,needUpdate,needSideUpdate,forkRequests:typeof overlay.drainForkRequests==='function'?overlay.drainForkRequests():[],quotaSamples:typeof overlay.drainQuotaSamples==='function'?overlay.drainQuotaSamples():[]};})()`;
     const value = await execInMainFrame(wc, expression);
-    return value && typeof value === 'object' ? value : { needInject: true, needUpdate: false, forkRequests: [], quotaSamples: [] };
+    return value && typeof value === 'object'
+      ? value
+      : { needInject: true, needUpdate: false, needSideUpdate: false, forkRequests: [], quotaSamples: [] };
   }
 
   async function submitQuotaSamples(samples) {
@@ -323,8 +355,12 @@
 
     const state = {
       lastUrl: '',
+      lastMainCid: '',
+      lastSideCid: '',
+      lastSideKind: '',
       overlayRevision: -1,
       lastRevision: '',
+      lastSideRevision: '',
       busy: false,
       timer: null,
       boundWin: null
@@ -336,42 +372,90 @@
       const cid = extractConversationId(url);
       if (!cid) {
         state.lastUrl = url;
+        state.lastMainCid = '';
+        state.lastSideCid = '';
+        state.lastSideKind = '';
         state.lastRevision = '';
+        state.lastSideRevision = '';
         return;
       }
+      const sideTab = extractSideTab(url, cid);
+      const sideCid = sideTab?.conversationId || '';
+      const sideKind = sideTab?.kind || '';
       state.busy = true;
       try {
         const bundle = getOverlayBundle();
-        if (state.lastUrl !== url || state.overlayRevision !== bundle.mtimeMs) {
+        const mainChanged = cid !== state.lastMainCid;
+        const sideChanged = sideCid !== state.lastSideCid || sideKind !== state.lastSideKind;
+        if (mainChanged || state.overlayRevision !== bundle.mtimeMs) {
           await injectOverlay(wc, bundle.source);
-          state.lastUrl = url;
           state.overlayRevision = bundle.mtimeMs;
           state.lastRevision = '';
-          writeStatus({ stage: 'attached', url, conversationId: cid });
+          state.lastSideRevision = '';
+        } else if (sideChanged) {
+          state.lastSideRevision = '';
         }
-        let payload = await readRuntimeState(cid, state.lastRevision || '');
-        let sync = payload ? await syncOverlay(wc, payload, bundle.version) : null;
+        if (state.lastUrl !== url || mainChanged || sideChanged) {
+          state.lastUrl = url;
+          state.lastMainCid = cid;
+          state.lastSideCid = sideCid;
+          state.lastSideKind = sideKind;
+          writeStatus({
+            stage: 'attached',
+            url,
+            conversationId: cid,
+            ...(sideTab ? { sideConversationId: sideCid, sideKind } : {})
+          });
+        }
+        const [initialMain, initialSide] = await Promise.all([
+          readRuntimeState(cid, state.lastRevision || ''),
+          sideTab ? readRuntimeState(sideCid, state.lastSideRevision || '').catch(() => null) : Promise.resolve(null)
+        ]);
+        let payload = initialMain;
+        let sidePayload = initialSide;
+        const buildSideArg = () => (sideTab && sidePayload ? { conversationId: sideCid, kind: sideKind, payload: sidePayload } : null);
+        let sync = payload ? await syncOverlay(wc, payload, buildSideArg(), bundle.version) : null;
         if (sync?.needInject) {
           await injectOverlay(wc, bundle.source);
           state.overlayRevision = bundle.mtimeMs;
           state.lastRevision = '';
-          if (!payload || payload.unchanged) payload = await readRuntimeState(cid, '');
-          if (payload) sync = await syncOverlay(wc, payload, bundle.version);
-        } else if (sync?.needUpdate) {
-          payload = await readRuntimeState(cid, '');
-          if (payload) sync = await syncOverlay(wc, payload, bundle.version);
+          state.lastSideRevision = '';
+          const [freshMain, freshSide] = await Promise.all([
+            !payload || payload.unchanged ? readRuntimeState(cid, '') : Promise.resolve(payload),
+            sideTab && (!sidePayload || sidePayload.unchanged)
+              ? readRuntimeState(sideCid, '').catch(() => null)
+              : Promise.resolve(sidePayload)
+          ]);
+          payload = freshMain;
+          sidePayload = freshSide;
+          if (payload) sync = await syncOverlay(wc, payload, buildSideArg(), bundle.version);
+        } else if (sync?.needUpdate || sync?.needSideUpdate) {
+          const [freshMain, freshSide] = await Promise.all([
+            sync.needUpdate ? readRuntimeState(cid, '') : Promise.resolve(payload),
+            sync.needSideUpdate && sideTab ? readRuntimeState(sideCid, '').catch(() => null) : Promise.resolve(sidePayload)
+          ]);
+          payload = freshMain;
+          sidePayload = freshSide;
+          if (payload) sync = await syncOverlay(wc, payload, buildSideArg(), bundle.version);
         }
         if (payload?.revision) {
           state.lastRevision = String(payload.revision);
         } else if (payload && !payload.unchanged) {
           state.lastRevision = '';
         }
+        if (!sideTab) {
+          state.lastSideRevision = '';
+        } else if (sidePayload?.revision) {
+          state.lastSideRevision = String(sidePayload.revision);
+        } else if (sidePayload && !sidePayload.unchanged) {
+          state.lastSideRevision = '';
+        }
         if (sync?.quotaSamples?.length) {
           const stored = await submitQuotaSamples(sync.quotaSamples);
           if (stored) {
             payload = await readRuntimeState(cid, '');
             if (payload) {
-              await syncOverlay(wc, payload, bundle.version);
+              await syncOverlay(wc, payload, buildSideArg(), bundle.version);
               if (payload.revision) state.lastRevision = String(payload.revision);
             }
           }
@@ -431,13 +515,18 @@
       if (typeof state.timer.unref === 'function') state.timer.unref();
     }
 
-    function onNav() {
+    function onNav(fullReload) {
       if (wc.isDestroyed?.()) return;
       const url = wc.getURL?.() || '';
-      if (url !== state.lastUrl) {
+      const cid = extractConversationId(url);
+      const sideTab = extractSideTab(url, cid);
+      if (fullReload || cid !== state.lastMainCid) {
         state.lastRevision = '';
+        state.lastSideRevision = '';
+      } else if ((sideTab?.conversationId || '') !== state.lastSideCid || (sideTab?.kind || '') !== state.lastSideKind) {
+        state.lastSideRevision = '';
       }
-      if (extractConversationId(url)) {
+      if (cid) {
         ensureTimer();
         if (isWebContentsVisible(wc)) {
           void syncOnce();
@@ -445,10 +534,10 @@
       }
     }
 
-    wc.on?.('dom-ready', onNav);
-    wc.on?.('did-finish-load', onNav);
-    wc.on?.('did-navigate', onNav);
-    wc.on?.('did-navigate-in-page', onNav);
+    wc.on?.('dom-ready', () => onNav(true));
+    wc.on?.('did-finish-load', () => onNav(true));
+    wc.on?.('did-navigate', () => onNav(true));
+    wc.on?.('did-navigate-in-page', () => onNav(false));
     wc.once?.('destroyed', () => {
       if (state.timer) {
         clearInterval(state.timer);

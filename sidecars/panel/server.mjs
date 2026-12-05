@@ -287,7 +287,7 @@ async function handleRequest(req, res) {
     const quota = getQuotaAnalytics();
     const cfg = getPluginConfig();
     const qb = cfg?.quotaBar || {};
-    const qbSig = `${qb.enabled !== false ? 1 : 0}${qb.gemini5h ? 1 : 0}${qb.geminiWeekly ? 1 : 0}${qb.claude5h ? 1 : 0}${qb.claudeWeekly ? 1 : 0}`;
+    const qbSig = `${qb.enabled !== false ? 1 : 0}${qb.gemini5h ? 1 : 0}${qb.geminiWeekly ? 1 : 0}${qb.claude5h ? 1 : 0}${qb.claudeWeekly ? 1 : 0}:${qb.popoverStyle || 'grid'}`;
     const revision = [
       cid,
       summary?.invocationCount || 0,
@@ -296,6 +296,7 @@ async function handleRequest(req, res) {
       analytics?.sessionStats?.steps || 0,
       analytics?.sessionStats?.turns || 0,
       analytics?.sessionStats?.subagentCount || 0,
+      analytics?.sessionStats?.sideQuestionCount || 0,
       analytics?.sessionStats?.teamTotalTokens || 0,
       analytics?.composition?.totalTokens || 0,
       Math.round(((analytics?.sessionStats?.teamEstimatedCostUsd ?? analytics?.sessionStats?.estimatedCostUsd) || 0) * 10000),
@@ -475,6 +476,7 @@ async function handleRequest(req, res) {
       selected?.invocationCount || 0,
       selected?.totals?.totalSessionTokens || 0,
       fleetUsage?.subagentCount || 0,
+      fleetUsage?.sideQuestionCount || 0,
       fleetUsage?.team?.totalTokens || 0,
       cfg?.tpsMode || 'decode',
       inflight?.inFlight ? 1 : 0

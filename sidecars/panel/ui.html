@@ -703,7 +703,7 @@
     }
     .agy-quota-bar {
       height: 4px;
-      margin: 5px 0 3px;
+      margin: 5px 0 6px;
       border-radius: 3px;
       background: var(--dsw-alias-border-l2);
       overflow: hidden;
@@ -716,8 +716,108 @@
     }
     .agy-quota-bar > i.is-warn { background: #f59e0b; }
     .agy-quota-bar > i.is-crit { background: #ef4444; }
+    .agy-quota-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .agy-quota-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+      align-items: center;
+      column-gap: 10px;
+      padding: 1px 0;
+    }
+    .agy-quota-grid.is-boxed {
+      padding: 4px 8px;
+      border-radius: 7px;
+      background: var(--dsw-alias-bg-layer-2);
+      border: 1px solid var(--dsw-alias-border-l2);
+    }
+    .agy-quota-grid-sep {
+      width: 1px;
+      height: 24px;
+      background: var(--dsw-alias-border-l1);
+    }
+    .agy-quota-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .agy-quota-cell-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      font-size: 11.5px;
+      line-height: 16px;
+      color: var(--dsw-alias-label-tertiary);
+      white-space: nowrap;
+    }
+    .agy-quota-cell-val {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--dsw-alias-label-primary);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
+    .agy-quota-cell-val.is-dim {
+      color: var(--dsw-alias-label-tertiary);
+      font-weight: 400;
+    }
+    .agy-quota-cell-bot {
+      font-size: 10.5px;
+      line-height: 14px;
+      color: var(--dsw-alias-label-tertiary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .agy-quota-inline {
+      height: 18px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+      align-items: center;
+      column-gap: 8px;
+      font-size: 11px;
+      color: var(--dsw-alias-label-tertiary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .agy-quota-inline-sep {
+      width: 1px;
+      height: 11px;
+      background: var(--dsw-alias-border-l1);
+    }
+    .agy-quota-inline-l {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 3px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .agy-quota-inline-r {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 3px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .agy-quota-inline b {
+      color: var(--dsw-alias-label-primary);
+      font-weight: 500;
+    }
+    .agy-quota-inline .dim {
+      font-size: 10.5px;
+      color: var(--dsw-alias-label-tertiary);
+    }
     .agy-quota-sub {
-      padding-top: 3px;
+      height: 18px;
+      line-height: 18px;
       font-size: 11.5px;
       color: var(--dsw-alias-label-tertiary);
       display: flex;
@@ -733,14 +833,15 @@
       display: inline-flex;
       align-items: center;
       gap: 5px;
+      white-space: nowrap;
     }
     .agy-quota-conf {
       display: inline-flex;
       align-items: center;
       padding: 0 5px;
-      height: 16px;
+      height: 15px;
       border-radius: 4px;
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 500;
       line-height: 1;
       white-space: nowrap;
@@ -748,25 +849,29 @@
     .agy-quota-conf.is-low {
       color: #d97706;
       background: rgba(245, 158, 11, 0.14);
-      border: 1px solid rgba(245, 158, 11, 0.34);
     }
     body[data-ds-dark-theme] .agy-quota-conf.is-low { color: #fbbf24; }
     .agy-quota-conf.is-mid {
       color: #334155;
-      background: rgba(15, 23, 42, 0.07);
-      border: 1px solid rgba(15, 23, 42, 0.18);
+      background: rgba(15, 23, 42, 0.08);
     }
     body[data-ds-dark-theme] .agy-quota-conf.is-mid {
       color: #f3f4f6;
-      background: rgba(255, 255, 255, 0.10);
-      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(255, 255, 255, 0.11);
     }
     .agy-quota-conf.is-high {
       color: #16a34a;
       background: rgba(74, 222, 128, 0.14);
-      border: 1px solid rgba(74, 222, 128, 0.34);
     }
     body[data-ds-dark-theme] .agy-quota-conf.is-high { color: #4ade80; }
+    .agy-quota-conf.is-crit {
+      color: #dc2626;
+      background: rgba(239, 68, 68, 0.15);
+    }
+    body[data-ds-dark-theme] .agy-quota-conf.is-crit {
+      color: #f87171;
+      background: rgba(239, 68, 68, 0.16);
+    }
     .agy-quota-foot {
       margin-top: 10px;
       padding-top: 8px;
@@ -777,6 +882,13 @@
       justify-content: space-between;
       align-items: center;
       gap: 8px;
+    }
+    .agy-quota-foot > span {
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
     }
     .agy-quota-refresh {
       flex: 0 0 auto;
@@ -858,6 +970,9 @@
       grid-template-columns: 78px 1fr 1fr;
       align-items: center;
       gap: 6px;
+    }
+    .agy-quota-chip-row.is-3col {
+      grid-template-columns: 78px 1fr 1fr 1fr;
     }
     .agy-quota-chip-lbl {
       font-size: 11.5px;
@@ -1271,15 +1386,7 @@
     .agy-sub-label { font-size: 10.5px; color: var(--dsw-alias-label-tertiary); margin-top: 2px; white-space: nowrap; }
     .agy-sub-label.warn { color: #d97706; }
     body[data-ds-dark-theme] .agy-sub-label.warn { color: #fbbf24; }
-    .agy-tps-approx {
-      display: inline-block;
-      padding: 2px 6px;
-      border-radius: 5px;
-      background: rgba(234, 179, 8, 0.16);
-      border: 1px solid rgba(234, 179, 8, 0.5);
-      color: #b45309;
-      font-weight: 600;
-    }
+    .agy-tps-approx { font-weight: 600; color: #b45309; }
     body[data-ds-dark-theme] .agy-tps-approx { color: #fde047; }
     .agy-tps-ok { font-weight: 600; color: #16a34a; }
     body[data-ds-dark-theme] .agy-tps-ok { color: #4ade80; }
@@ -1529,7 +1636,7 @@
   <div id="app-root"></div>
   <script src="/vendor/react.production.min.js"></script>
   <script src="/vendor/react-dom.production.min.js"></script>
-  <script src="/dsh_host.js?v=1.2.17"></script>
+  <script src="/dsh_host.js?v=1.2.24"></script>
   <script src="/vendor/dsh-context-client.js?v=1.2.6"></script>
   <script>if (window.__AGY_DSH_HOST__) window.__AGY_DSH_HOST__.initHost();</script>
 </body>

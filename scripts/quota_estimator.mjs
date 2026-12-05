@@ -24,6 +24,7 @@ const IDLE_REFRESH_MAX_MS = 60 * 60 * 1000;
 
 let cachedSamples = { stamp: '', rows: [] };
 let cachedSummary = { stamp: '', computedAtMs: 0, value: null };
+let latestConversationActivityMs = 0;
 const dbInvocationsCache = new Map(); // conversationId -> { stamp, items }
 let diskCacheLoaded = false;
 let diskCacheDirty = false;
@@ -437,6 +438,7 @@ function collectPoolInvocations(sinceMs) {
   const out = [];
   const seenReqKeys = new Set();
   const presentIds = new Set();
+  let maxActivityMs = 0;
   for (const name of files) {
     if (!name.endsWith('.db')) continue;
     const conversationId = name.slice(0, -3);
@@ -460,6 +462,7 @@ function collectPoolInvocations(sinceMs) {
       if (walMtimeMs > mtimeMs) mtimeMs = walMtimeMs;
       walStamp = `${walMtimeMs}:${walSize}`;
     } catch {}
+    if (mtimeMs > maxActivityMs) maxActivityMs = mtimeMs;
     if (mtimeMs < sinceMs) continue;
     const stamp = `${dbSt.mtimeMs}:${dbSt.size}|${walStamp}`;
     const modelDbStamp = `${dbSt.mtimeMs}:${dbSt.size}:${walMtimeMs}:${walSize}`;
@@ -486,6 +489,9 @@ function collectPoolInvocations(sinceMs) {
     } else {
       scheduleDiskCacheSave();
     }
+  }
+  if (maxActivityMs > latestConversationActivityMs) {
+    latestConversationActivityMs = maxActivityMs;
   }
   out.sort((a, b) => a.ts - b.ts);
   return out;
@@ -896,23 +902,101 @@ function analyzePoolWindow(poolKey, windowType, samples, invocations, nowMs) {
     }
   }
 
+  const windowStartMs = liveUsage?.firstCallMs || (latest.resetAtMs ? latest.resetAtMs - windowMs : null);
+  const remainingMs = latest.resetAtMs ? Math.max(0, latest.resetAtMs - nowMs) : null;
+
+  let depletion = null;
+  if (expired) {
+    depletion = { status: 'expired' };
+  } else if (!latest.resetAtMs || !(liveUsage?.calls > 0)) {
+    depletion = { status: 'unstarted' };
+  } else {
+    const effectiveLeftPct = (estimate?.projectedLeftPct !== null && estimate?.projectedLeftPct !== undefined)
+      ? Math.max(0, Math.min(100, Number(estimate.projectedLeftPct)))
+      : Math.max(0, Math.min(100, Number(latest.leftPct)));
+    const effectiveUsedPct = Math.max(0, Math.min(100, 100 - effectiveLeftPct));
+    if (effectiveLeftPct <= 0.05) {
+      depletion = {
+        status: 'exhausted',
+        leftPct: 0,
+        usedPct: 100,
+        etaMs: 0,
+        exhaustAtMs: nowMs,
+        beforeReset: true,
+        marginBeforeResetMs: remainingMs || 0,
+        urgency: 'critical'
+      };
+    } else {
+      const nominalStart = latest.resetAtMs - windowMs;
+      const cycleStartMs = Math.max(nominalStart, windowStartMs || nominalStart);
+      const elapsedMs = Math.max(0, nowMs - cycleStartMs);
+      if (effectiveUsedPct < 1 || elapsedMs < 3 * 60_000) {
+        depletion = {
+          status: 'insufficient',
+          leftPct: Number(effectiveLeftPct.toFixed(2)),
+          usedPct: Number(effectiveUsedPct.toFixed(2)),
+          elapsedMs: Math.round(elapsedMs)
+        };
+      } else {
+        const pctPerHour = (effectiveUsedPct / elapsedMs) * 3600_000;
+        const usdPerHour = liveUsage?.usd > 0 ? (liveUsage.usd / elapsedMs) * 3600_000 : 0;
+        const rawEtaMs = (effectiveLeftPct / effectiveUsedPct) * elapsedMs;
+        const etaMs = Math.min(365 * 24 * 3600_000, Math.round(rawEtaMs));
+        const exhaustAtMs = nowMs + etaMs;
+        const beforeReset = remainingMs !== null ? (etaMs < remainingMs) : false;
+        const marginBeforeResetMs = (beforeReset && remainingMs !== null) ? Math.max(0, remainingMs - etaMs) : 0;
+        const urgency = !beforeReset
+          ? 'safe'
+          : (etaMs <= 2 * 3600_000 ? 'critical' : 'warn');
+        depletion = {
+          status: 'predicted',
+          pctPerHour: Number(pctPerHour.toFixed(2)),
+          usdPerHour: Number(usdPerHour.toFixed(2)),
+          elapsedMs: Math.round(elapsedMs),
+          leftPct: Number(effectiveLeftPct.toFixed(2)),
+          usedPct: Number(effectiveUsedPct.toFixed(2)),
+          etaMs,
+          exhaustAtMs,
+          beforeReset,
+          marginBeforeResetMs: Math.round(marginBeforeResetMs),
+          urgency
+        };
+      }
+    }
+  }
+
   return {
     sampled: true,
     windowType,
     sampleCount: entries.length,
     expired,
-    windowStartMs: liveUsage?.firstCallMs || (latest.resetAtMs ? latest.resetAtMs - windowMs : null),
+    windowStartMs,
     latest: {
       capturedAtMs: latest.capturedAtMs,
       leftPct: latest.leftPct,
       usedPct: latest.usedPct,
       exactFraction: latest.exactFraction,
       resetAtMs: latest.resetAtMs,
-      remainingMs: latest.resetAtMs ? Math.max(0, latest.resetAtMs - nowMs) : null
+      remainingMs
     },
     liveUsage,
     estimate,
-    previousCycleEstimate
+    previousCycleEstimate,
+    depletion
+  };
+}
+
+function computeNextRefreshSchedule(lastAnchorMs) {
+  const lastAt = Math.max(schedulerState.lastFetchAtMs || 0, lastAnchorMs || 0);
+  if (!lastAt) {
+    return { nextRefreshAtMs: null, refreshMode: 'pending', refreshIntervalMs: ACTIVE_REFRESH_MS };
+  }
+  const hasActivity = latestConversationActivityMs > lastAt + 5_000;
+  const dueMs = hasActivity ? ACTIVE_REFRESH_MS : (schedulerState.nextIdleDelayMs || IDLE_REFRESH_MIN_MS);
+  return {
+    nextRefreshAtMs: lastAt + dueMs,
+    refreshMode: hasActivity ? 'active' : 'idle',
+    refreshIntervalMs: dueMs
   };
 }
 
@@ -981,10 +1065,15 @@ export function getQuotaAnalytics(optionsOrNow = Date.now()) {
   };
 
   const lastSampledAtMs = samples[samples.length - 1]?.capturedAtMs || null;
+  const lastCheckedAtMs = Math.max(lastSampledAtMs || 0, schedulerState.lastFetchAtMs || 0) || null;
+  const schedule = computeNextRefreshSchedule(lastSampledAtMs);
+  const minuteBucket = Math.floor(nowMs / 60_000);
   const revParts = [
-    'q2',
+    'q3',
     samples.length,
-    lastSampledAtMs || 0,
+    lastCheckedAtMs || 0,
+    Math.floor((schedule.nextRefreshAtMs || 0) / 60_000),
+    minuteBucket,
     gemini.fiveHour.latest?.leftPct ?? '-',
     Math.round((gemini.fiveHour.liveUsage?.usd || 0) * 100),
     gemini.weekly.latest?.leftPct ?? '-',
@@ -999,6 +1088,10 @@ export function getQuotaAnalytics(optionsOrNow = Date.now()) {
     hasSamples: true,
     sampleCount: samples.length,
     lastSampledAtMs,
+    lastCheckedAtMs,
+    nextRefreshAtMs: schedule.nextRefreshAtMs,
+    refreshMode: schedule.refreshMode,
+    refreshIntervalMs: schedule.refreshIntervalMs,
     revision: revParts.join(':'),
     pools: { gemini, claude_gpt }
   };
@@ -1098,6 +1191,7 @@ export async function fetchQuotaFromLanguageServer(opts = {}) {
       schedulerState.lastFetchAtMs = Date.now();
       schedulerState.nextIdleDelayMs = randomIdleDelayMs();
       schedulerState.lastError = '';
+      cachedSummary = { stamp: '', computedAtMs: 0, value: null };
       return { ok: true, recorded, sample };
     } catch (err) {
       const msg = String(err?.message || err);

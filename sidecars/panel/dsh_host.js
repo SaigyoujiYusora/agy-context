@@ -1585,7 +1585,7 @@
                       h('th', { className: 'agy-col-step' }, 'Step'),
                       h('th', null, '模型'),
                       h('th', null, 'TTFT / 流式'),
-                      h('th', null, isE2e ? '含TTFT TPS' : '纯Decode TPS'),
+                      h('th', null, isE2e ? '端到端 TPS' : '纯Decode TPS'),
                       h('th', null, '输入 (未缓存 / 缓存)'),
                       h('th', null, '输出 (正文 / 思考)'),
                       h('th', null, '上下文估算')
@@ -1682,7 +1682,7 @@
                         ),
                         h('td', { className: 'mono' },
                           isApprox
-                            ? h('span', { className: 'agy-tps-approx', title: inv.tpsApproxReason || '解码采样极短 (<0.6s) 或极高脉冲，可能不准' }, `~${tpsVal.toFixed(1)} tok/s · 可能不准`)
+                            ? h('span', { className: 'agy-tps-approx', title: inv.tpsApproxReason || '解码采样极短 (<0.6s) 或极高脉冲，按端到端估算' }, `~${tpsVal.toFixed(1)} tok/s`)
                             : h('span', { className: 'agy-tps-ok' }, `${tpsVal.toFixed(1)} tok/s`)
                         ),
                         (() => {
@@ -1817,8 +1817,11 @@
     const fleetUsage = bootstrap?.fleetUsage || null;
     const subCount = Number(fleetUsage?.subagentCount || 0);
     const subTokens = Number(fleetUsage?.subagents?.totalTokens || 0);
-    const totalTokens = subCount > 0 ? Number(fleetUsage?.team?.totalTokens ?? (ownTokens + subTokens)) : ownTokens;
-    const cacheHitPct = Number(tot.cacheHitPct || 0);
+    const sqCount = Number(fleetUsage?.sideQuestionCount || 0);
+    const sqTokens = Number(fleetUsage?.sideQuestions?.totalTokens || 0);
+    const hasChildren = (subCount + sqCount) > 0;
+    const totalTokens = hasChildren ? Number(fleetUsage?.team?.totalTokens ?? (ownTokens + subTokens + sqTokens)) : ownTokens;
+    const cacheHitPct = Number((hasChildren ? fleetUsage?.team?.cacheHitPct : null) ?? tot.cacheHitPct ?? 0);
 
     const turns = Number(head?.counts?.turns || 1);
     const steps = Number(head?.counts?.steps || sum?.invocationCount || 0);
@@ -1886,7 +1889,7 @@
           },
             h(getIcon('IconGaugeOutlineRegular'), { size: 13 }),
             h('span', { className: 'dsh-pill-val' },
-              tpsApprox ? `~${shownTps.toFixed(1)} tok/s · 可能不准` : `${shownTps.toFixed(1)} tok/s`
+              tpsApprox ? `~${shownTps.toFixed(1)} tok/s` : `${shownTps.toFixed(1)} tok/s`
             ),
             isE2e ? h('span', { className: 'dsh-mode-tag' }, '含TTFT') : null
           ),
@@ -1915,7 +1918,7 @@
               h('div', { className: 'dsh-pop-row' },
                 h('span', { className: 'k' }, isE2e ? '会话输出速率（含TTFT）' : '会话输出速率（TPS）'),
                 h('span', { className: `v${tpsApprox ? ' is-approx' : ''}` },
-                  tpsApprox ? `~${shownTps.toFixed(1)} tok/s（可能不准）` : `${shownTps.toFixed(1)} tok/s`
+                  tpsApprox ? `~${shownTps.toFixed(1)} tok/s` : `${shownTps.toFixed(1)} tok/s`
                 )
               ),
               h('div', { className: 'dsh-pop-row' },
@@ -1980,18 +1983,34 @@
             h('div', { className: 'dsh-pop-divider' }),
             h('div', { className: 'agy-token-grid' },
               h('div', { className: 'agy-token-cell' },
-                h('span', { className: 'lbl' }, subCount > 0 ? '编队总计费 Token (含子代理)' : '会话总计费 Token'),
+                h('span', { className: 'lbl' },
+                  hasChildren
+                    ? (subCount > 0 && sqCount > 0
+                        ? '编队总计费 Token (含子代理/侧边提问)'
+                        : sqCount > 0
+                          ? '总计费 Token (含侧边提问)'
+                          : '编队总计费 Token (含子代理)')
+                    : '会话总计费 Token'
+                ),
                 h(DualToken, { value: totalTokens, unit: 'tok' })
               ),
-              ...(subCount > 0 ? [
+              ...(hasChildren ? [
                 h('div', { className: 'agy-token-cell' },
-                  h('span', { className: 'lbl' }, '当前 Agent'),
+                  h('span', { className: 'lbl' }, '当前会话'),
                   h(DualToken, { value: ownTokens, unit: 'tok' })
                 ),
-                h('div', { className: 'agy-token-cell' },
-                  h('span', { className: 'lbl' }, `子 Agent × ${subCount}`),
-                  h(DualToken, { value: subTokens, unit: 'tok' })
-                )
+                ...(subCount > 0 ? [
+                  h('div', { className: 'agy-token-cell' },
+                    h('span', { className: 'lbl' }, `子 Agent × ${subCount}`),
+                    h(DualToken, { value: subTokens, unit: 'tok' })
+                  )
+                ] : []),
+                ...(sqCount > 0 ? [
+                  h('div', { className: 'agy-token-cell' },
+                    h('span', { className: 'lbl' }, `Side Question × ${sqCount}`),
+                    h(DualToken, { value: sqTokens, unit: 'tok' })
+                  )
+                ] : [])
               ] : []),
               h('div', { className: 'agy-token-cell' },
                 h('span', { className: 'lbl' }, '当前上下文占用'),
@@ -2023,28 +2042,61 @@
           const fmtShortUsd = (v) => {
             const n = Number(v || 0);
             if (!(n > 0)) return '$0';
+            if (n >= 1000) return `$${Math.round(n).toLocaleString('en-US')}`;
             if (n >= 100) return `$${Math.round(n)}`;
             if (n >= 10) return `$${n.toFixed(1)}`;
             return `$${n.toFixed(2)}`;
           };
-          const fmtCountdown = (ms) => {
+          const fmtCompactUsd = (v) => {
+            const n = Number(v || 0);
+            if (!(n > 0)) return '$0';
+            if (n >= 1000) return `$${(n / 1000).toFixed(n >= 9950 && n < 10000 ? 0 : 1)}k`;
+            return fmtShortUsd(n);
+          };
+          const fmtCompactCalls = (v) => {
+            const n = Math.max(0, Math.round(Number(v || 0)));
+            if (n >= 10000) return `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k`;
+            return fmtInt(n);
+          };
+          const fmtShortDur = (ms) => {
             const totalMin = Math.max(0, Math.round(Number(ms || 0) / 60000));
-            if (totalMin < 1) return '即将重置';
+            if (totalMin < 1) return '<1m';
             const d = Math.floor(totalMin / 1440);
             const h2 = Math.floor((totalMin % 1440) / 60);
             const m = totalMin % 60;
-            if (d > 0) return h2 > 0 ? `${d}d ${h2}h 后重置` : `${d}d 后重置`;
-            if (h2 > 0) return m > 0 ? `${h2}h ${m}m 后重置` : `${h2}h 后重置`;
-            return `${m}m 后重置`;
+            if (d > 0) return h2 > 0 ? `${d}d ${h2}h` : `${d}d`;
+            if (h2 > 0) return m > 0 ? `${h2}h ${m}m` : `${h2}h`;
+            return `${m}m`;
           };
-          const fmtAgo = (ms) => {
-            const sec = Math.max(0, Math.round((Date.now() - Number(ms || 0)) / 1000));
-            if (sec < 60) return '刚刚更新';
-            const min = Math.floor(sec / 60);
-            if (min < 60) return `${min}分钟前更新`;
-            const hr = Math.floor(min / 60);
-            if (hr < 24) return `${hr}小时前更新`;
-            return `${Math.floor(hr / 24)}天前更新`;
+          const fmtCountdown = (ms) => {
+            const totalMin = Math.max(0, Math.round(Number(ms || 0) / 60000));
+            if (totalMin < 1) return '即将重置';
+            return `${fmtShortDur(ms)} 后重置`;
+          };
+          const pad2 = (n) => String(n).padStart(2, '0');
+          const fmtFullDateTime = (ms) => {
+            const n = Number(ms || 0);
+            if (!(n > 0)) return '--';
+            const d = new Date(n);
+            return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+          };
+          const fmtShortAtTime = (ms, winType) => {
+            const n = Number(ms || 0);
+            if (!(n > 0)) return '';
+            const d = new Date(n);
+            const now = new Date();
+            const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+            const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+            if (sameDay) return winType === 'weekly' ? `今天 ${hm}` : hm;
+            return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hm}`;
+          };
+          const fmtNextRefresh = (nextMs) => {
+            const n = Number(nextMs || 0);
+            if (!(n > 0)) return '自动刷新中';
+            const remMs = n - Date.now();
+            if (remMs <= 15000) return '即将自动刷新';
+            if (remMs < 60000) return `${Math.ceil(remMs / 1000)}s 后自动刷新`;
+            return `${fmtShortDur(remMs)} 后自动刷新`;
           };
           const modelProbe = [lm?.sentModel, lm?.responseModel, lm?.modelDisplayName, lm?.apiProvider].filter(Boolean).join(' ').toLowerCase();
           const activePoolKey = /claude|anthropic|gpt|openai/.test(modelProbe) ? 'claude_gpt' : 'gemini';
@@ -2056,7 +2108,8 @@
             gemini5h: cfg?.quotaBar?.gemini5h !== undefined ? Boolean(cfg.quotaBar.gemini5h) : true,
             geminiWeekly: Boolean(cfg?.quotaBar?.geminiWeekly),
             claude5h: Boolean(cfg?.quotaBar?.claude5h),
-            claudeWeekly: Boolean(cfg?.quotaBar?.claudeWeekly)
+            claudeWeekly: Boolean(cfg?.quotaBar?.claudeWeekly),
+            popoverStyle: ['grid', 'grid_box', 'inline'].includes(cfg?.quotaBar?.popoverStyle) ? cfg.quotaBar.popoverStyle : 'grid'
           };
 
           const formatPillText = () => {
@@ -2128,9 +2181,6 @@
             const usage = win.liveUsage || { usd: 0, totalTokens: 0, calls: 0 };
             const est = win.estimate;
             const prevEst = win.previousCycleEstimate;
-            const projText = est?.status === 'estimated' && est.projectedLeftPct !== null && !win.expired && Math.abs(est.projectedLeftPct - leftPct) >= 0.8
-              ? ` · 估剩 ${est.projectedLeftPct.toFixed(1)}%`
-              : '';
             const spendText = usage.calls > 0
               ? `~${fmtShortUsd(usage.usd)} · ${fmtCompact(usage.totalTokens)} tok (${fmtInt(usage.calls)}次)`
               : '本周期暂无调用';
@@ -2153,18 +2203,160 @@
               return '待消耗 ≥1%';
             };
             const hasPrev = prevEst?.status === 'estimated';
-            const estNode = buildEstNode(est, hasPrev ? '本周期' : '');
+            const dep = win.depletion;
+            const isIdleWindow = !win.expired && !win.latest?.resetAtMs && !(usage.calls > 0) && !est;
+
+            const buildDepletionRow = () => {
+              if (!dep || dep.status === 'unstarted' || dep.status === 'expired') {
+                return h('div', { className: 'agy-quota-sub' }, h('span', null, '预计用完'), h('strong', null, '暂无速率'));
+              }
+              if (dep.status === 'insufficient') {
+                return h('div', { className: 'agy-quota-sub', title: `当前已消耗 ${dep.usedPct ?? 0}%，满 1% 后推算耗尽时间` },
+                  h('span', null, '预计用完'),
+                  h('strong', null, '待消耗 ≥1%')
+                );
+              }
+              if (dep.status === 'exhausted') {
+                return h('div', { className: 'agy-quota-sub' },
+                  h('span', null, '预计用完'),
+                  h('strong', null, h('span', { className: 'agy-quota-conf is-crit' }, '已用完'))
+                );
+              }
+              if (dep.status === 'predicted') {
+                const ratePart = `本周期均速 ${dep.pctPerHour}%/h${dep.usdPerHour > 0 ? `（~${fmtShortUsd(dep.usdPerHour)}/h）` : ''}`;
+                const fullAt = fmtFullDateTime(dep.exhaustAtMs);
+                const tip = dep.beforeReset
+                  ? `${ratePart}，预计 ${fullAt} 用完，早于重置 ${fmtShortDur(dep.marginBeforeResetMs)}`
+                  : `${ratePart}，按当前节奏预计 ${fullAt} 用完，晚于重置`;
+                if (dep.beforeReset) {
+                  const atStr = fmtShortAtTime(dep.exhaustAtMs, win.windowType);
+                  const badgeCls = dep.urgency === 'critical' ? 'is-crit' : 'is-low';
+                  const badgeTxt = dep.urgency === 'critical' ? '即将耗尽' : '早于重置';
+                  return h('div', { className: 'agy-quota-sub', title: tip },
+                    h('span', null, '预计用完'),
+                    h('strong', null,
+                      h('span', { key: 'v' }, `约 ${fmtShortDur(dep.etaMs)}${atStr ? ` (${atStr})` : ''}`),
+                      h('span', { key: 'b', className: `agy-quota-conf ${badgeCls}` }, badgeTxt)
+                    )
+                  );
+                }
+                const etaTxt = dep.etaMs > 30 * 86400000 ? '' : `约 ${fmtShortDur(dep.etaMs)}`;
+                return h('div', { className: 'agy-quota-sub', title: tip },
+                  h('span', null, '预计用完'),
+                  h('strong', null,
+                    etaTxt ? h('span', { key: 'v' }, etaTxt) : null,
+                    h('span', { key: 'b', className: 'agy-quota-conf is-high' }, '重置前够用')
+                  )
+                );
+              }
+              return h('div', { className: 'agy-quota-sub' }, h('span', null, '预计用完'), h('strong', null, '暂无速率'));
+            };
+
+            const getEstMeta = (e) => {
+              const tier = e.confidenceTier || (e.maxUsedPctObserved >= 10 ? 'high' : e.maxUsedPctObserved >= 3 ? 'mid' : 'low');
+              const confLabel = tier === 'high' ? '高置信' : tier === 'mid' ? '收敛中' : '样本偏少';
+              const confTip = `已观测最高消耗 ${e.maxUsedPctObserved ?? '?'}%，估算误差约 ±${e.relErrPct ?? '?'}%`;
+              return { tier, confLabel, confTip };
+            };
+
+            const buildMetricsBlock = () => {
+              if (isIdleWindow) {
+                return h('div', { className: 'agy-quota-inline' },
+                  h('span', { className: 'agy-quota-inline-l' }, '本周期暂无调用'),
+                  h('span', { className: 'agy-quota-inline-sep', 'aria-hidden': 'true' }),
+                  h('span', { className: 'agy-quota-inline-r' }, '待消耗 ≥1%')
+                );
+              }
+              if (qb.popoverStyle === 'inline') {
+                const leftChildren = usage.calls > 0
+                  ? [
+                      '耗 ',
+                      h('b', { key: 'u' }, `~${fmtCompactUsd(usage.usd)}`),
+                      h('span', { key: 't', className: 'dim' }, `${fmtCompact(usage.totalTokens)}·${fmtCompactCalls(usage.calls)}次`)
+                    ]
+                  : ['本周期暂无调用'];
+                let rightChildren = ['待消耗 ≥1%'];
+                let rightTip = '';
+                if (est?.status === 'estimated') {
+                  const { tier, confLabel, confTip } = getEstMeta(est);
+                  rightTip = `推算总额度 ~${fmtShortUsd(est.estTotalUsd)} (${fmtShortUsd(est.lowUsd)}–${fmtShortUsd(est.highUsd)}) · ${confTip}`;
+                  rightChildren = [
+                    '额 ',
+                    h('b', { key: 'u' }, `~${fmtCompactUsd(est.estTotalUsd)}`),
+                    h('span', { key: 'r', className: 'dim' }, `±${est.relErrPct ?? '?'}%`),
+                    h('span', { key: 'b', className: `agy-quota-conf is-${tier}` }, confLabel)
+                  ];
+                } else if (est?.status === 'lower_bound') {
+                  rightTip = '当前仍为 100% 满额，仅能确定总额下界';
+                  rightChildren = [
+                    '额 ',
+                    h('b', { key: 'u' }, `>${fmtCompactUsd(est.minBoundUsd)}`),
+                    h('span', { key: 'b', className: 'agy-quota-conf is-low' }, '仅下界')
+                  ];
+                }
+                return h('div', { className: 'agy-quota-inline' },
+                  h('span', { className: 'agy-quota-inline-l', title: spendText }, ...leftChildren),
+                  h('span', { className: 'agy-quota-inline-sep', 'aria-hidden': 'true' }),
+                  h('span', { className: 'agy-quota-inline-r', title: rightTip || undefined }, ...rightChildren)
+                );
+              }
+
+              const gridCls = qb.popoverStyle === 'grid_box' ? 'agy-quota-grid is-boxed' : 'agy-quota-grid';
+              const leftTopVal = usage.calls > 0 ? `~${fmtShortUsd(usage.usd)}` : '$0';
+              const leftBotText = usage.calls > 0
+                ? `${fmtCompact(usage.totalTokens)} tok · ${fmtInt(usage.calls)}次`
+                : '本周期暂无调用';
+              let rightTopNode = h('span', { className: 'agy-quota-cell-val is-dim' }, '待消耗 ≥1%');
+              let rightBotText = '样本积累中';
+              let rightTip = '';
+              if (est?.status === 'estimated') {
+                const { tier, confLabel, confTip } = getEstMeta(est);
+                rightTip = confTip;
+                rightTopNode = h('span', { className: 'agy-quota-cell-val' },
+                  `~${fmtShortUsd(est.estTotalUsd)}`,
+                  h('span', { className: `agy-quota-conf is-${tier}` }, confLabel)
+                );
+                rightBotText = `${fmtShortUsd(est.lowUsd)}–${fmtShortUsd(est.highUsd)}`;
+              } else if (est?.status === 'lower_bound') {
+                rightTip = '当前仍为 100% 满额，仅能确定总额下界';
+                rightTopNode = h('span', { className: 'agy-quota-cell-val' },
+                  `> ${fmtShortUsd(est.minBoundUsd)}`,
+                  h('span', { className: 'agy-quota-conf is-low' }, '仅下界')
+                );
+                rightBotText = '满额推算下界';
+              }
+              return h('div', { className: gridCls },
+                h('div', { className: 'agy-quota-cell', title: spendText },
+                  h('div', { className: 'agy-quota-cell-top' },
+                    h('span', null, '消耗'),
+                    h('span', { className: 'agy-quota-cell-val' }, leftTopVal)
+                  ),
+                  h('div', { className: 'agy-quota-cell-bot' }, leftBotText)
+                ),
+                h('span', { className: 'agy-quota-grid-sep', 'aria-hidden': 'true' }),
+                h('div', { className: 'agy-quota-cell', title: rightTip || undefined },
+                  h('div', { className: 'agy-quota-cell-top' },
+                    h('span', null, '预估'),
+                    rightTopNode
+                  ),
+                  h('div', { className: 'agy-quota-cell-bot' }, rightBotText)
+                )
+              );
+            };
+
             return h(React.Fragment, null,
               h('div', { className: 'agy-quota-row' },
                 h('span', null, title),
-                h('strong', null, `剩 ${leftPctLabel}${projText} (${resetText})`)
+                h('strong', null, `剩 ${leftPctLabel} (${resetText})`)
               ),
               h('div', { className: 'agy-quota-bar' },
                 h('i', { className: barClass, style: { width: `${Math.max(0, Math.min(100, leftPct))}%` } })
               ),
-              h('div', { className: 'agy-quota-sub' }, h('span', null, '本周期实耗'), h('strong', null, spendText)),
-              h('div', { className: 'agy-quota-sub' }, h('span', null, hasPrev ? '本周期推算' : '推算总额度'), h('strong', null, estNode)),
-              hasPrev ? h('div', { className: 'agy-quota-sub' }, h('span', null, '上周期推算'), h('strong', null, buildEstNode(prevEst, '上周期'))) : null
+              h('div', { className: 'agy-quota-rows' },
+                buildMetricsBlock(),
+                hasPrev ? h('div', { className: 'agy-quota-sub' }, h('span', null, '上周期推算'), h('strong', null, buildEstNode(prevEst, '上周期'))) : null,
+                isIdleWindow ? null : buildDepletionRow()
+              )
             );
           };
 
@@ -2180,11 +2372,12 @@
             );
           };
 
+          const lastAtMs = quota?.lastCheckedAtMs || quota?.lastSampledAtMs;
           const footText = appState.quotaRefreshing
             ? '正在自动刷新…'
             : quota?.hasSamples
-              ? `活跃 5m / 空闲 30–60m 自动刷新 · ${fmtAgo(quota.lastSampledAtMs)}`
-              : '活跃 5m / 空闲 30–60m 自动刷新 · 等待首次更新';
+              ? `上次更新 ${fmtFullDateTime(lastAtMs)} · ${fmtNextRefresh(quota.nextRefreshAtMs)}`
+              : '上次更新 -- · 等待首次刷新';
 
           return h('div', { className: 'dsh-pill-anchor' },
             h('button', {
@@ -2239,10 +2432,28 @@
                       onClick: () => updateQuotaBarConfig({ claudeWeekly: !qb.claudeWeekly })
                     }, '周额度')
                   )
+                ),
+                h('div', { className: 'agy-quota-chip-row is-3col' },
+                  h('span', { className: 'agy-quota-chip-lbl' }, '浮层排版'),
+                  h('button', {
+                    type: 'button',
+                    className: `agy-quota-chip${qb.popoverStyle === 'grid' ? ' is-on' : ''}`,
+                    onClick: () => updateQuotaBarConfig({ popoverStyle: 'grid' })
+                  }, '双列无框'),
+                  h('button', {
+                    type: 'button',
+                    className: `agy-quota-chip${qb.popoverStyle === 'grid_box' ? ' is-on' : ''}`,
+                    onClick: () => updateQuotaBarConfig({ popoverStyle: 'grid_box' })
+                  }, '双列微框'),
+                  h('button', {
+                    type: 'button',
+                    className: `agy-quota-chip${qb.popoverStyle === 'inline' ? ' is-on' : ''}`,
+                    onClick: () => updateQuotaBarConfig({ popoverStyle: 'inline' })
+                  }, '单行精简')
                 )
               ),
               h('div', { className: 'agy-quota-foot' },
-                h('span', null, footText),
+                h('span', { title: footText }, footText),
                 h('button', {
                   type: 'button',
                   className: `agy-quota-refresh${appState.quotaRefreshing ? ' is-spinning' : ''}`,
