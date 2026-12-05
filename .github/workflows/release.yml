@@ -60,12 +60,18 @@ jobs:
           "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Resolved release: tag=$tag version=$pkgVersion prerelease=$isPre"
 
+      - name: Build unified frontend panel bundle
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:panel
+
       - name: Verify JavaScript syntax
         run: |
           $files = @(
             Get-ChildItem -LiteralPath 'scripts' -Recurse -File | Where-Object { $_.Extension -in '.mjs', '.js', '.cjs' }
-            Get-ChildItem -LiteralPath 'sidecars/panel' -File | Where-Object { $_.Extension -in '.mjs', '.js', '.cjs' }
-            Get-Item -LiteralPath 'sidecars/panel/vendor/dsh-context-client.js'
+            Get-ChildItem -LiteralPath 'sidecars/panel' -Recurse -File | Where-Object {
+              $_.Extension -in '.mjs', '.js', '.cjs' -and $_.FullName -notlike '*\vendor\*'
+            }
           )
           foreach ($f in $files) {
             node --check $f.FullName

@@ -1,6 +1,6 @@
 # AGY Context
 
-适用于 Google Antigravity 的上下文与模型透视插件，提供 DSH 风格底部状态栏、额度反推与用完时间预测、同屏双栏独立统计、回复单轮用量与多标签透视面板。
+适用于 Google Antigravity 的上下文与模型透视插件，提供对话页底部状态栏、额度反推与用完时间预测、同屏双栏独立统计、回复单轮用量、Swarm 真名编队与源码级原生融合的多标签透视面板。
 
 ## 界面预览
 
@@ -70,7 +70,7 @@ pwsh ./native/build-dll.ps1
 
 界面中使用的 **Google Gemini** 与 **Google Antigravity** 官方品牌图标不在本仓库开源协议授权范围内，版权归 Google 所有。
 
-本项目复用/参考了以下开源组件：
+本项目在前端源码层融合/参考了以下开源项目（已移除 Cordis / DeepSeek Harness 运行时依赖，改为原生支持 Antigravity）：
 
 - **[dsh-context](https://github.com/bowenliang123/dsh-context)** — Apache License 2.0，见 [LICENSE.dsh-context](sidecars/panel/vendor/LICENSE.dsh-context)。
 - **DeepSeek Harness UI 图标与进度环** — MIT License，见 [LICENSE.dsh-icons](sidecars/panel/vendor/LICENSE.dsh-icons)。

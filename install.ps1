@@ -266,6 +266,10 @@ $items = @(
     'sidecars'
 )
 
+# Stop legacy sidecar / CDP injector processes before clean-syncing scripts & sidecars
+$preStopInfo = Stop-InspectorProcesses
+Start-Sleep -Milliseconds 300
+
 New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
 foreach ($legacyDir in @('rules', 'skills')) {
     $legacyPath = Join-Path $targetDir $legacyDir
@@ -280,6 +284,10 @@ foreach ($item in $items) {
     }
     $dstPath = Join-Path $targetDir $item
     if (Test-Path -LiteralPath $srcPath -PathType Container) {
+        # Clean-sync directory so obsolete files from older releases are removed (plugin_data is untouched)
+        if (Test-Path -LiteralPath $dstPath) {
+            Remove-Item -LiteralPath $dstPath -Recurse -Force -ErrorAction SilentlyContinue
+        }
         New-Item -ItemType Directory -Path $dstPath -Force | Out-Null
         Copy-Item -Path "$srcPath\*" -Destination $dstPath -Recurse -Force
     } else {
@@ -293,6 +301,7 @@ if (-not (Test-Path -LiteralPath $configPath)) {
     @{
         badgeMode             = 'off'
         tpsMode               = 'decode'
+        currency              = 'USD'
         showTokenDetails      = $true
         showTTFT              = $true
         showInternalEnum      = $true
@@ -329,7 +338,7 @@ if ($NoStart) {
 $procInfo = Stop-InspectorProcesses
 Start-Sleep -Milliseconds 400
 
-if ($procInfo.HadManagedSidecar) {
+if ($procInfo.HadManagedSidecar -or $preStopInfo.HadManagedSidecar) {
     Write-Host "Signaled Antigravity-managed sidecar to reload (restart_policy: always)." -ForegroundColor Cyan
     return
 }
