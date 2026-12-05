@@ -67,22 +67,22 @@
   }
   writeStatus({ stage: 'loaded' });
 
-  let cachedOverlay = { mtimeMs: -1, checkedAt: 0, source: '', version: 'runtime-overlay-v22' };
+  let cachedOverlay = { mtimeMs: 0, checkedAt: 0, source: '', version: 'runtime-overlay-v45' };
 
   function getOverlayBundle() {
     const now = Date.now();
     if (cachedOverlay.source && (now - cachedOverlay.checkedAt) < OVERLAY_STAT_TTL_MS) {
       return cachedOverlay;
     }
-    const st = fs.statSync(OVERLAY_FILE);
-    if (cachedOverlay.mtimeMs !== st.mtimeMs || !cachedOverlay.source) {
+    const stat = fs.statSync(OVERLAY_FILE);
+    if (cachedOverlay.mtimeMs !== stat.mtimeMs || !cachedOverlay.source) {
       const source = fs.readFileSync(OVERLAY_FILE, 'utf8');
       const m = source.match(/const\s+VERSION\s*=\s*['"]([^'"]+)['"]/);
       cachedOverlay = {
-        mtimeMs: st.mtimeMs,
+        mtimeMs: stat.mtimeMs,
         checkedAt: now,
         source,
-        version: m ? m[1] : 'runtime-overlay-v22'
+        version: m ? m[1] : 'runtime-overlay-v45'
       };
     } else {
       cachedOverlay.checkedAt = now;
@@ -358,7 +358,7 @@
       lastMainCid: '',
       lastSideCid: '',
       lastSideKind: '',
-      overlayRevision: -1,
+      overlayRevision: '',
       lastRevision: '',
       lastSideRevision: '',
       busy: false,
@@ -387,9 +387,9 @@
         const bundle = getOverlayBundle();
         const mainChanged = cid !== state.lastMainCid;
         const sideChanged = sideCid !== state.lastSideCid || sideKind !== state.lastSideKind;
-        if (mainChanged || state.overlayRevision !== bundle.mtimeMs) {
+        if (mainChanged || state.overlayRevision !== bundle.revKey) {
           await injectOverlay(wc, bundle.source);
-          state.overlayRevision = bundle.mtimeMs;
+          state.overlayRevision = bundle.revKey;
           state.lastRevision = '';
           state.lastSideRevision = '';
         } else if (sideChanged) {
@@ -417,7 +417,7 @@
         let sync = payload ? await syncOverlay(wc, payload, buildSideArg(), bundle.version) : null;
         if (sync?.needInject) {
           await injectOverlay(wc, bundle.source);
-          state.overlayRevision = bundle.mtimeMs;
+          state.overlayRevision = bundle.revKey;
           state.lastRevision = '';
           state.lastSideRevision = '';
           const [freshMain, freshSide] = await Promise.all([
