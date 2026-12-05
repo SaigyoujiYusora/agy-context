@@ -1,18 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   PLUGIN_DATA_DIR,
   ensurePluginDataDir,
   getConversationModelsFromDb,
   writeInflightState,
   isDesktopAppSurface,
-  isSubagentConversation,
-  syncConversationRulesSnapshot
+  isSubagentConversation
 } from './model_core.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const RULES_FILE = path.resolve(__dirname, '..', 'rules', 'AGENTS.md');
 const ACTIVE_CONVO_FILE = path.join(PLUGIN_DATA_DIR, 'active_conversation.json');
 
 let raw = '';
@@ -35,8 +31,6 @@ try {
   process.stdout.write('{}\n');
   process.exit(0);
 }
-
-syncConversationRulesSnapshot(RULES_FILE);
 
 // Hard gate: NEVER run Desktop App tracking or badge server inside `agy` CLI (`antigravity-cli`) or title-generator sessions
 if (!isDesktopAppSurface(payload)) {

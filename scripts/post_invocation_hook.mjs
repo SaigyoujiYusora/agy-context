@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   PLUGIN_DATA_DIR,
   HISTORY_FILE,
@@ -8,12 +7,9 @@ import {
   getConversationModelsFromDb,
   writeInflightState,
   isDesktopAppSurface,
-  isSubagentConversation,
-  syncConversationRulesSnapshot
+  isSubagentConversation
 } from './model_core.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const RULES_FILE = path.resolve(__dirname, '..', 'rules', 'AGENTS.md');
 const STATE_FILE = path.join(PLUGIN_DATA_DIR, 'badged_state.json');
 const ACTIVE_CONVO_FILE = path.join(PLUGIN_DATA_DIR, 'active_conversation.json');
 
@@ -101,8 +97,6 @@ writeInflightState(conversationId, {
   configuredModelEnum,
   updatedAtMs: Date.now()
 });
-
-syncConversationRulesSnapshot(RULES_FILE);
 
 if (!latest) {
   process.stdout.write('{}\n');
