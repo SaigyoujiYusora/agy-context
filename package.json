@@ -1,0 +1,13 @@
+{
+  "name": "agy-context",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:panel": "node scripts/build-panel.mjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/node": "^4.1.11",
+    "@tailwindcss/oxide": "^4.1.11",
+    "esbuild": "^0.25.5"
+  }
+}
