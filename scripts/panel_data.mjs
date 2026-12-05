@@ -783,6 +783,7 @@ export function buildDshBootstrap(conversationId, cfg = getPluginConfig(), prelo
     fleetUsage?.team?.totalTokens || 0,
     inflight && !inflight.completed ? `run:${inflight.startedAtMs || 0}` : 'idle',
     cfg?.tpsMode || 'decode',
+    cfg?.currency || 'USD',
     qbSig,
     quota?.revision || 'q:0',
     updSig,
@@ -873,11 +874,13 @@ function buildFleetAgentDetail(targetId, allFleet, cfg) {
   let seq = 1;
   for (const c of (allFleet.comms || [])) {
     if (c.to === targetId || c.from === targetId) {
+      const rawFrom = typeof c.from === 'string' ? c.from : '';
+      const normFrom = /\/task-[^/]+$/i.test(rawFrom) ? 'system' : (rawFrom || undefined);
       messages.push({
         seq: seq++,
         time: toMs(c.time, Date.now()),
         kind: c.kind === 'settled' ? 'settled' : 'relay',
-        from: c.from || undefined,
+        from: normFrom,
         text: String(c.text || '').slice(0, 1200)
       });
     }
@@ -1034,13 +1037,14 @@ export function handleDshOverview(body = {}, currentCid = '') {
           tokenParts: [],
           timing: null,
           windowTiming: { calls: 0, toolCalls: 0, toolsMs: 0, wallMs: 0 },
-          coverage: { complete: true, running: false, remaining: 0, failed: 0, total: 0, covered: 0, unsupported: 0 }
+          coverage: { complete: true, running: false, remaining: 0, failed: 0, total: 0, covered: 0, unsupported: 0, unreadable: 0 }
         }
       };
     }
-    if (body.part === 'days') return { revision: rev, pricingReady: true, days: [] };
+    if (body.part === 'days') return { revision: rev, pricingReady: true, days: [], today: toLocalDayKeyBridge(Date.now()) };
     if (body.part === 'page') return { revision: rev, pricingReady: true, page: { items: allFiltered, index: 0, count: 1, total: 0, scopeTotal: 0, groups: [] } };
     if (body.part === 'tally') return { revision: rev, pricingReady: true, tally: { field: body.tally || 'skills', stats: [] } };
+    if (body.part === 'projects') return { revision: rev, pricingReady: true, projects: [] };
   }
 
   const hasWindow = start !== null || end !== null || Boolean(dayFilter);
@@ -1322,7 +1326,8 @@ export function handleDshOverview(body = {}, currentCid = '') {
           failed: 0,
           total: rootSessions.length,
           covered: rootSessions.length,
-          unsupported: 0
+          unsupported: 0,
+          unreadable: 0
         }
       }
     };
@@ -1335,7 +1340,7 @@ export function handleDshOverview(body = {}, currentCid = '') {
       sessions: Number(d.sessions || 0),
       costUsd: d.costUsd != null ? Number(d.costUsd) : null
     }));
-    return { revision: rev, pricingReady: true, days };
+    return { revision: rev, pricingReady: true, days, today: toLocalDayKeyBridge(Date.now()) };
   }
 
   if (body.part === 'page') {
@@ -1466,6 +1471,22 @@ export function handleDshOverview(body = {}, currentCid = '') {
       pricingReady: true,
       tally: { field, stats }
     };
+  }
+
+  if (body.part === 'projects') {
+    const projMap = new Map();
+    for (const s of rootSessions) {
+      const key = s.group || 'Gemini-Play';
+      let entry = projMap.get(key);
+      if (!entry) {
+        entry = { key, tokens: 0, sessions: 0 };
+        projMap.set(key, entry);
+      }
+      entry.tokens += Number(s.teamTotalTokens ?? s.totalTokens ?? 0);
+      entry.sessions += 1;
+    }
+    const projects = [...projMap.values()].sort((a, b) => (b.tokens - a.tokens) || (b.sessions - a.sessions));
+    return { revision: rev, pricingReady: true, projects };
   }
 
   return { revision: rev, pricingReady: true };

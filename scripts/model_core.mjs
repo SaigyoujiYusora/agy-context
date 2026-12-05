@@ -1,6 +1,6 @@
 import {readVarint, parseProtoFields} from './protobuf.mjs';
 export {readVarint, parseProtoFields} from './protobuf.mjs';
-import { getPromptSources, getPromptSourcesRevision, syncPromptRules } from './prompt_profiles.mjs';
+import { getPromptSources, getPromptSourcesRevision } from './stored_prompt.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -57,6 +57,7 @@ export function getPluginConfig() {
   ensurePluginDataDir();
   const defaults = {
     tpsMode: 'decode', // 'decode' (post-TTFT pure decode) | 'e2e' (includes TTFT: outputTokens / (ttft + stream))
+    currency: 'USD',   // 'USD' | 'CNY'
     showTokenDetails: true,
     showTTFT: true,
     showInternalEnum: true,
@@ -65,9 +66,11 @@ export function getPluginConfig() {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+      const currency = parsed?.currency === 'CNY' ? 'CNY' : 'USD';
       return {
         ...defaults,
         ...parsed,
+        currency,
         quotaBar: normalizeQuotaBarConfig(parsed?.quotaBar)
       };
     }
@@ -77,9 +80,11 @@ export function getPluginConfig() {
 
 export function savePluginConfig(partial) {
   const current = getPluginConfig();
+  const currency = partial?.currency === 'CNY' ? 'CNY' : partial?.currency === 'USD' ? 'USD' : current.currency;
   const merged = {
     ...current,
     ...partial,
+    currency,
     quotaBar: partial?.quotaBar
       ? normalizeQuotaBarConfig({ ...current.quotaBar, ...partial.quotaBar })
       : current.quotaBar
@@ -1414,20 +1419,8 @@ export function isSubagentConversation(conversationId) {
   return false;
 }
 
-/**
- * Scans `transcript.jsonl` from the latest explicit `USER_INPUT` step to the end of the file
- * and returns `true` if there is any unfinished non-daemon background task (`run_command` / `schedule`)
- * or active subagent request (`invoke_subagent` / `send_message`) that has not yet reported back via `SYSTEM_MESSAGE`.
- *
- * When `true`, any model text output in the upcoming invocation is an intermediate progress checkpoint
- * ("正在等待后台打包 / 浏览器子代理...") rather than the final turn-ending reply, so `PreInvocation` suppresses the badge directive.
- */
-export function syncConversationRulesSnapshot() {
-  syncPromptRules();
-}
-
 // =============================================================================
-// DSH Session Stats, Context Composition/Trends, Context Browser, Fleet & Insights
+// Session Stats, Context Composition/Trends, Context Browser, Fleet & Insights
 // =============================================================================
 
 const transcriptAnalyticsCache = new Map();
@@ -2108,6 +2101,7 @@ export function getSessionTranscriptAnalytics(conversationId, summary = null, op
   const commandRecords = [];
   const browserItems = [];
   const timelineSnapshots = [];
+  const turnAnswers = [];
   const stepMetaByIdx = new Map();
 
   let currentTurnUserPreview = '';
@@ -2172,6 +2166,11 @@ export function getSessionTranscriptAnalytics(conversationId, summary = null, op
 
           if (text.trim().length > 0 && tcs.length === 0) {
             answers++;
+            const normKey = text
+              .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+              .replace(/[`*_#>~()[\]\s]+/g, '')
+              .slice(0, 64);
+            turnAnswers.push({ turn: turns || 1, key: normKey });
           }
 
           const textTok = estTokensFromChars(text.length);
@@ -2492,11 +2491,10 @@ export function getSessionTranscriptAnalytics(conversationId, summary = null, op
   // Explicitly distinguish captured system messages, local rules and estimates.
   const promptSources = getPromptSources(conversationId, dbContentSig);
   const requestSystem = promptSources.sources.find(s => s.kind === 'captured-system' && s.provenance === 'request-metadata');
-  const nativeCapture = promptSources.sources.find(s => s.kind === 'captured-system' && s.source.startsWith('native_captures/'));
-  const capturedSystem = requestSystem ? [requestSystem] : nativeCapture ? [nativeCapture] : promptSources.sources.filter(s => s.kind === 'captured-system');
+  const capturedSystem = requestSystem ? [requestSystem] : promptSources.sources.filter(s => s.kind === 'captured-system');
   const systemText = capturedSystem.length
     ? capturedSystem.map(s => s.text).join('\n\n')
-    : '【系统提示词原文未捕获】AGY 的本地会话日志没有提供完整 system role。以下是当前可读取的插件规则，不代表本次请求的完整系统提示词。\n\n' + promptSources.sources.map(s => `来源: ${s.source}\n${s.text}`).join('\n\n');
+    : '【系统提示词原文未捕获】AGY 的本地会话日志未包含完整 system role。';
   const sysBaseEst = capturedSystem.length ? estTokensFromChars(systemText.length) : Math.round(combinedBaseEst * 0.58);
   const toolSchemaText = requestSystem ? JSON.stringify(requestSystem.requestTools, null, 2) : '';
   const toolsBaseEst = requestSystem ? (requestSystem.requestTools.length ? estTokensFromChars(toolSchemaText.length) : 0) : Math.max(0, combinedBaseEst - sysBaseEst);
@@ -2752,6 +2750,7 @@ export function getSessionTranscriptAnalytics(conversationId, summary = null, op
       tokenStatsDonut
     },
     trends: trendBuild.trends,
+    turnAnswers,
     contextEvents: allEvents,
     skillLoads,
     activitySummary: {
@@ -2820,11 +2819,24 @@ function parseFleetTranscriptCached(cid) {
   const metaEntries = [];
   const delegations = [];
   const comms = [];
+  let swarmWorkerName = '';
+  let swarmBrief = '';
   try {
     const lines = fs.readFileSync(tf, 'utf8').split(/\r?\n/);
     let lastInvokeQueue = [];
-    for (const l of lines) {
-      if (!l || (!l.includes('invoke_subagent') && !l.includes('send_message') && !l.includes('Created the following subagent') && !l.includes('sender='))) continue;
+    for (let li = 0; li < lines.length; li++) {
+      const l = lines[li];
+      if (!l) continue;
+      if (
+        li > 4 &&
+        !l.includes('invoke_subagent') &&
+        !l.includes('send_message') &&
+        !l.includes('Created the following subagent') &&
+        !l.includes('sender=') &&
+        !l.includes('recorded on the board')
+      ) {
+        continue;
+      }
       let st;
       try { st = JSON.parse(l); } catch { continue; }
       if (st.type === 'PLANNER_RESPONSE' && Array.isArray(st.tool_calls)) {
@@ -2864,6 +2876,17 @@ function parseFleetTranscriptCached(cid) {
         }
       } else if (st.type === 'SYSTEM_MESSAGE') {
         const c = String(st.content || '');
+        if (!swarmWorkerName) {
+          const wm = c.match(/recorded on the board as #\d+ for @([a-zA-Z0-9_-]+)\):\s*([\s\S]*)$/);
+          if (wm?.[1]) {
+            swarmWorkerName = `@${wm[1]}`;
+            swarmBrief = String(wm[2] || '')
+              .replace(/<\/?SYSTEM_MESSAGE>/g, '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 1200);
+          }
+        }
         const sm = c.match(/\bsender=([^\s\r\n>]+)/);
         if (sm?.[1]) {
           comms.push({
@@ -2880,7 +2903,7 @@ function parseFleetTranscriptCached(cid) {
     return null;
   }
 
-  const data = { stamp, metaEntries, delegations, comms };
+  const data = { stamp, metaEntries, delegations, comms, swarmWorkerName, swarmBrief };
   fleetTranscriptCache.delete(cid);
   if (fleetTranscriptCache.size >= FLEET_TRANSCRIPT_CACHE_MAX) {
     const oldest = fleetTranscriptCache.keys().next().value;
@@ -2999,6 +3022,7 @@ export function getFleetHierarchy(conversationId) {
 
     const nodes = rawNodes.map((rn, idx) => {
       const sum = getConversationModelsFromDb(rn.conversationId);
+      const parsedSelf = parsedTranscripts[idx] || null;
       const subMeta = metaByChildId.get(rn.conversationId) || null;
       const lm = sum?.latestModel || null;
       const tot = sum?.totals || {};
@@ -3008,6 +3032,12 @@ export function getFleetHierarchy(conversationId) {
       const ctxUsed = lm?.estimatedContextTokens || ((lm?.inputTokens || 0) + (lm?.cacheReadTokens || 0));
       const ctxMax = lm?.maxContextTokens || 1048576;
       const isSq = Boolean(rn.isSideQuestion);
+      const swarmName = parsedSelf?.swarmWorkerName || '';
+      const rawTitle = sum?.title || rn.dbTitle || '';
+      const isNoisyTitle = !rawTitle || /^The following is a\b/i.test(rawTitle) || rawTitle === rn.conversationId.slice(0, 8);
+      const resolvedTitle = !isNoisyTitle
+        ? rawTitle
+        : (swarmName || (isSq ? `Side Question ${rn.conversationId.slice(0, 6)}` : rn.conversationId.slice(0, 8)));
       return {
         conversationId: rn.conversationId,
         parentConversationId: rn.parentConversationId,
@@ -3015,11 +3045,11 @@ export function getFleetHierarchy(conversationId) {
         isSideQuestion: isSq,
         isCurrent: rn.conversationId === conversationId,
         hueIndex: idx,
-        title: sum?.title || rn.dbTitle || (isSq ? `Side Question ${rn.conversationId.slice(0, 6)}` : rn.conversationId.slice(0, 8)),
-        role: subMeta?.role || (rn.conversationId === rootId ? 'Coordinator (主协调器)' : (isSq ? 'Side Question (侧边提问)' : 'Subagent Worker')),
-        typeName: subMeta?.typeName || (rn.conversationId === rootId ? 'coordinator' : (isSq ? 'side_question' : 'subagent')),
+        title: resolvedTitle,
+        role: subMeta?.role || swarmName || (rn.conversationId === rootId ? 'Coordinator (主协调器)' : (isSq ? 'Side Question (侧边提问)' : 'Subagent Worker')),
+        typeName: subMeta?.typeName || (rn.conversationId === rootId ? 'coordinator' : (isSq ? 'side_question' : (swarmName ? 'swarm_worker' : 'subagent'))),
         requestedModel: subMeta?.requestedModel || '',
-        promptBrief: subMeta?.prompt || '',
+        promptBrief: subMeta?.prompt || parsedSelf?.swarmBrief || '',
         status: rn.status,
         invocationCount: sum?.invocationCount || 0,
         actualModelLabel: lm?.actualModelLabel || lm?.responseModel || '-',
