@@ -3,8 +3,6 @@ import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
-import { getPromptProfiles, savePromptProfiles, getPromptSources, getNativePromptState, readNativePromptCapture } from '../../scripts/prompt_profiles.mjs';
 import {
   recordQuotaSample,
   getQuotaAnalytics,
@@ -27,7 +25,6 @@ import {
   saveLsEndpoint,
   loadLsEndpoint,
   readInflightState,
-  syncConversationRulesSnapshot,
   getSessionTranscriptAnalytics,
   getFleetHierarchy,
   getFleetUsageRollup,
@@ -35,20 +32,21 @@ import {
   queryConversationInvocations
 } from '../../scripts/model_core.mjs';
 import {
-  buildDshBootstrap,
-  handleDshDetail,
-  handleDshHeads,
-  handleDshCommands,
-  handleDshFleet,
-  handleDshOverview,
-  handleDshSkills,
-  handleDshPage
-} from '../../scripts/dsh_bridge.mjs';
+  buildDshBootstrap as buildPanelBootstrap,
+  handleDshDetail as handleContextDetail,
+  handleDshHeads as handleContextHeads,
+  handleDshCommands as handleContextCommands,
+  handleDshFleet as handleContextFleet,
+  handleDshOverview as handleContextOverview,
+  handleDshSkills as handleContextSkills,
+  handleDshPage as handleContextPage
+} from '../../scripts/panel_data.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const RULES_FILE = path.resolve(__dirname, '..', '..', 'rules', 'AGENTS.md');
 const UI_HTML_FILE = path.join(__dirname, 'ui.html');
-const DSH_HOST_FILE = path.join(__dirname, 'dsh_host.js');
+const PANEL_JS_FILE = path.join(__dirname, 'panel.bundle.js');
+const PANEL_CSS_FILE = path.join(__dirname, 'panel.bundle.css');
+const SHARED_DIR = path.join(__dirname, 'shared');
 const VENDOR_DIR = path.join(__dirname, 'vendor');
 
 function readJsonBody(req) {
@@ -148,7 +146,7 @@ async function handleRequest(req, res) {
   res._agyCorsOrigin = resolveAllowedCorsOrigin(req);
   const url = new URL(req.url || '/', `http://127.0.0.1:${port}`);
 
-  if (['/api/prompt-profiles', '/api/prompt-sources', '/api/runtime-state', '/api/native-prompts', '/api/fork-turn', '/api/quota-sample', '/api/quota-stats', '/api/quota-refresh', '/api/update-check'].includes(url.pathname)) {
+  if (['/api/runtime-state', '/api/fork-turn', '/api/quota-sample', '/api/quota-stats', '/api/quota-refresh', '/api/update-check'].includes(url.pathname)) {
     const origin = req.headers.origin;
     const host = req.headers.host || '';
     const pluginOrigin = /^plugin:\/\/agy-model-inspector--panel-(\d+)$/.exec(origin || '');
@@ -258,30 +256,10 @@ async function handleRequest(req, res) {
       } catch (err) { res.writeHead(400); res.end(JSON.stringify({error:err.message})); }
       return;
     }
-    if (url.pathname === '/api/native-prompts') {
-      try {
-        const name = url.searchParams.get('capture');
-        res.setHeader('Content-Type', 'application/json'); res.setHeader('Cache-Control', 'no-store');
-        res.end(JSON.stringify(name ? readNativePromptCapture(name) : getNativePromptState()));
-      } catch (err) { res.writeHead(400); res.end(JSON.stringify({ error: err.message })); }
-      return;
-    }
-    if (url.pathname === '/api/prompt-profiles') {
-      try {
-        if (req.method === 'GET') { res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(getPromptProfiles())); return; }
-        if (req.method !== 'POST' || !String(req.headers['content-type']).startsWith('application/json')) {
-          res.writeHead(405); res.end(); return;
-        }
-        const state = savePromptProfiles(await readJsonBody(req));
-        res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(state));
-      } catch (err) { res.writeHead(400); res.end(JSON.stringify({ error: err.message })); }
-      return;
-    }
     const cid = resolveTargetConversation(url);
     if (cid && !/^[a-zA-Z0-9_-]{1,100}$/.test(cid)) { res.writeHead(400); res.end('Invalid conversation ID'); return; }
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Cache-Control', 'no-store');
-    if (url.pathname === '/api/prompt-sources') { res.end(JSON.stringify(getPromptSources(cid))); return; }
     const summary = cid ? getConversationModelsFromDb(cid) : null;
     const analytics = cid ? getSessionTranscriptAnalytics(cid, summary, { includeBrowser: false }) : null;
     const quota = getQuotaAnalytics();
@@ -309,13 +287,8 @@ async function handleRequest(req, res) {
       return;
     }
     const lightSummary = summary ? { ...summary, invocations: undefined } : null;
-    res.end(JSON.stringify({ ok: true, conversationId: cid, revision, summary: lightSummary, analytics, quota, quotaBar: qb, invocations: summary?.invocations || [] }));
+    res.end(JSON.stringify({ ok: true, conversationId: cid, revision, currency: cfg?.currency || 'USD', summary: lightSummary, analytics, quota, quotaBar: qb, invocations: summary?.invocations || [] }));
     return;
-  }
-
-  if (req.method === 'GET' && url.pathname === '/prompts') {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(fs.readFileSync(path.join(__dirname, 'prompts.html'), 'utf8')); return;
   }
 
   if (req.method === 'OPTIONS') {
@@ -346,23 +319,36 @@ async function handleRequest(req, res) {
     return;
   }
 
-  if (req.method === 'GET' && url.pathname === '/dsh_host.js') {
-    if (!fs.existsSync(DSH_HOST_FILE)) {
+  if (req.method === 'GET' && url.pathname === '/panel.bundle.js') {
+    if (!fs.existsSync(PANEL_JS_FILE)) { res.writeHead(404); res.end('panel.bundle.js missing'); return; }
+    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache, max-age=0' });
+    res.end(fs.readFileSync(PANEL_JS_FILE, 'utf8'));
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/panel.bundle.css') {
+    if (!fs.existsSync(PANEL_CSS_FILE)) { res.writeHead(404); res.end('panel.bundle.css missing'); return; }
+    res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-cache, max-age=0' });
+    res.end(fs.readFileSync(PANEL_CSS_FILE, 'utf8'));
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname.startsWith('/shared/')) {
+    const fileName = path.basename(url.pathname.slice('/shared/'.length));
+    const fullPath = path.join(SHARED_DIR, fileName);
+    if (fileName !== 'quota_view.js' || !fs.existsSync(fullPath)) {
       res.writeHead(404);
-      res.end('dsh_host.js missing');
+      res.end('shared asset missing');
       return;
     }
-    res.writeHead(200, {
-      'Content-Type': 'application/javascript; charset=utf-8',
-      'Cache-Control': 'no-cache, max-age=0'
-    });
-    res.end(fs.readFileSync(DSH_HOST_FILE, 'utf8'));
+    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache, max-age=0' });
+    res.end(fs.readFileSync(fullPath, 'utf8'));
     return;
   }
 
   if (req.method === 'GET' && url.pathname.startsWith('/vendor/')) {
     const fileName = path.basename(url.pathname.slice('/vendor/'.length));
-    const allowed = new Set(['react.production.min.js', 'react-dom.production.min.js', 'dsh-context-client.js', 'LICENSE.dsh-context']);
+    const allowed = new Set(['react.production.min.js', 'react-dom.production.min.js', 'LICENSE.dsh-context', 'LICENSE.dsh-icons']);
     const fullPath = path.join(VENDOR_DIR, fileName);
     if (!allowed.has(fileName) || !fs.existsSync(fullPath)) {
       res.writeHead(404);
@@ -433,18 +419,19 @@ async function handleRequest(req, res) {
     }
     const body = req.method === 'POST' ? await readJsonBody(req) : {};
     const tpsMode = url.searchParams.get('tpsMode') || body?.tpsMode;
+    const currency = url.searchParams.get('currency') || body?.currency;
     const patch = {};
     if (tpsMode && ['decode', 'e2e'].includes(tpsMode)) {
       patch.tpsMode = tpsMode;
+    }
+    if (currency && ['USD', 'CNY'].includes(currency)) {
+      patch.currency = currency;
     }
     if (body?.quotaBar && typeof body.quotaBar === 'object') {
       patch.quotaBar = body.quotaBar;
     }
     if (Object.keys(patch).length > 0) {
       const updated = savePluginConfig(patch);
-      const activeId = getActiveConversationId();
-      const cur = activeId ? getConversationModelsFromDb(activeId) : null;
-      syncConversationRulesSnapshot(RULES_FILE, activeId, cur?.latestModel || null, updated);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: true, config: updated }));
       return;
@@ -461,7 +448,7 @@ async function handleRequest(req, res) {
     const inflight = targetId ? readInflightState(targetId) : null;
     const selected = targetId ? getConversationModelsFromDb(targetId) : null;
     const fleetUsage = targetId ? getFleetUsageRollup(targetId, selected) : null;
-    const headsMap = targetId ? handleDshHeads({ ids: [targetId] }, cfg) : null;
+    const headsMap = targetId ? handleContextHeads({ ids: [targetId] }, cfg) : null;
     const rawHead = (targetId && headsMap?.[targetId]?.head) || null;
     const head = rawHead
       ? {
@@ -516,12 +503,12 @@ async function handleRequest(req, res) {
     return;
   }
 
-  if (url.pathname === '/api/dsh-bootstrap') {
+  if (url.pathname === '/api/panel-bootstrap') {
     const recent = listRecentConversations(100);
     const targetId = resolveTargetConversation(url, recent);
     const cfg = getPluginConfig();
     const sinceRevision = String(url.searchParams.get('sinceRevision') || '');
-    const bs = buildDshBootstrap(targetId, cfg, recent);
+    const bs = buildPanelBootstrap(targetId, cfg, recent);
     if (sinceRevision && bs?.revision && sinceRevision === bs.revision) {
       sendJson(res, 200, { ok: true, unchanged: true, targetId: bs.targetId || targetId, revision: bs.revision });
       return;
@@ -530,37 +517,37 @@ async function handleRequest(req, res) {
     return;
   }
 
-  if (url.pathname.startsWith('/api/dsh-context/')) {
-    const endpoint = url.pathname.slice('/api/dsh-context/'.length);
+  if (url.pathname.startsWith('/api/context/')) {
+    const endpoint = url.pathname.slice('/api/context/'.length);
     const body = req.method === 'POST' ? await readJsonBody(req) : {};
     const cfg = getPluginConfig();
     if (endpoint === 'detail' || endpoint === 'facts') {
-      sendJson(res, 200, { ok: true, value: handleDshDetail(body, cfg) });
+      sendJson(res, 200, { ok: true, value: handleContextDetail(body, cfg) });
       return;
     }
     if (endpoint === 'heads') {
-      sendJson(res, 200, { ok: true, value: handleDshHeads(body, cfg) });
+      sendJson(res, 200, { ok: true, value: handleContextHeads(body, cfg) });
       return;
     }
     if (endpoint === 'commands') {
-      sendJson(res, 200, { ok: true, value: handleDshCommands(body, cfg) });
+      sendJson(res, 200, { ok: true, value: handleContextCommands(body, cfg) });
       return;
     }
     if (endpoint === 'fleet') {
-      sendJson(res, 200, { ok: true, value: handleDshFleet(body, cfg) });
+      sendJson(res, 200, { ok: true, value: handleContextFleet(body, cfg) });
       return;
     }
     if (endpoint === 'overview') {
       const targetId = resolveTargetConversation(url);
-      sendJson(res, 200, { ok: true, value: handleDshOverview(body, targetId) });
+      sendJson(res, 200, { ok: true, value: handleContextOverview(body, targetId) });
       return;
     }
     if (endpoint === 'skills') {
-      sendJson(res, 200, { ok: true, value: handleDshSkills(body) });
+      sendJson(res, 200, { ok: true, value: handleContextSkills(body) });
       return;
     }
     if (endpoint === 'page') {
-      sendJson(res, 200, { ok: true, value: handleDshPage(body, cfg) });
+      sendJson(res, 200, { ok: true, value: handleContextPage(body, cfg) });
       return;
     }
     if (endpoint === 'update-check') {
@@ -647,14 +634,6 @@ server.listen(port, '127.0.0.1', () => {
   }
   startQuotaAutoRefreshScheduler();
   startUpdateCheckScheduler();
-  if (process.env.AGY_DISABLE_RUNTIME_INJECTOR !== '1') {
-    const child = spawn(process.execPath, ['--no-warnings', path.resolve(__dirname, '../../scripts/runtime-injector.mjs')], {
-      detached: true, windowsHide: true, stdio: 'ignore', env: process.env
-    });
-    child.on('error', err => console.warn(`[agy-model-inspector] runtime injector: ${err.message}`));
-    child.unref();
-  }
-  // Full prompts come from AGY's stored request metadata; no native bridge.
 });
 
 if (port !== BADGE_PORT) {
