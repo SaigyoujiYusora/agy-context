@@ -562,8 +562,8 @@
 (function installAgyModelInspectorOverlay() {
   'use strict';
 
-  const VERSION = 'runtime-overlay-v48';
-  const BUILD = '20261206-all-turns-v1';
+  const VERSION = 'runtime-overlay-v49';
+  const BUILD = '20261206-all-turns-v2';
   const QV = globalThis.__AGY_QUOTA_VIEW__ || null;
 
   function loopbackApiBase(value) {
@@ -1584,20 +1584,43 @@
   }
 
   function findActionRow(response) {
-    const candidates = [response.nextElementSibling, response.parentElement].filter(Boolean);
-    for (const container of candidates) {
-      const copy = container.querySelector('button[aria-label="Copy"]');
-      if (!copy || response.contains(copy)) continue;
+    const matchIn = (container) => {
+      if (!container) return null;
       const good = container.querySelector('button[aria-label="Good response"]');
       const bad = container.querySelector('button[aria-label="Bad response"]');
-      let fallbackRow = null;
-      for (let row = copy.parentElement; row && container.contains(row); row = row.parentElement) {
+      const copy = container.querySelector('button[aria-label="Copy"]');
+      if (!copy || !good || !bad) return null;
+      if (response.contains(good) || !(response.compareDocumentPosition(good) & Node.DOCUMENT_POSITION_FOLLOWING)) return null;
+      for (let row = good.parentElement; row && container.contains(row); row = row.parentElement) {
         const css = getComputedStyle(row);
-        if (!css.display.includes('flex') || css.flexDirection !== 'row') continue;
-        if (good && bad && row.contains(good) && row.contains(bad)) return row;
-        if (!fallbackRow) fallbackRow = row;
+        if (row.contains(bad) && row.contains(copy) && css.display.includes('flex') && css.flexDirection === 'row') {
+          return row;
+        }
       }
-      if (fallbackRow) return fallbackRow;
+      return null;
+    };
+    // 1. Following siblings of response (stop at next agent-response)
+    for (let sib = response.nextElementSibling; sib; sib = sib.nextElementSibling) {
+      if (sib.matches?.('[data-testid="agent-response"]') || sib.querySelector?.('[data-testid="agent-response"]')) break;
+      const hit = matchIn(sib);
+      if (hit) return hit;
+    }
+    // 2. Following siblings of parent wrapper (if response is inside a wrapper div)
+    let cur = response.parentElement;
+    for (let depth = 0; depth < 3 && cur; depth++, cur = cur.parentElement) {
+      for (let sib = cur.nextElementSibling; sib; sib = sib.nextElementSibling) {
+        if (sib.matches?.('[data-testid="agent-response"]') || sib.querySelector?.('[data-testid="agent-response"]')) break;
+        const hit = matchIn(sib);
+        if (hit) return hit;
+      }
+      // Also check within cur itself only if cur owns strictly this single agent-response
+      const owned = cur.querySelectorAll('[data-testid="agent-response"]');
+      if (owned.length === 1 && owned[0] === response) {
+        const hit = matchIn(cur);
+        if (hit) return hit;
+      } else if (owned.length > 1) {
+        break;
+      }
     }
     return null;
   }
