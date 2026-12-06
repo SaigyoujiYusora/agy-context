@@ -2561,7 +2561,7 @@ export function getSessionTranscriptAnalytics(conversationId, summary = null, op
   const fullBrowserItems = [...syntheticHeaders, ...(requestSystem ? requestBrowserItems : browserItems)];
 
   const effectiveAssistant = Math.max(cumAssistant, totals.thinkingTokens || 0);
-  const rawByCat = requestWeights || {
+  const rawByCat = requestWeights ? { ...requestWeights } : {
     system: sysBaseEst,
     tools: toolsBaseEst,
     user: cumUser,
@@ -2570,10 +2570,31 @@ export function getSessionTranscriptAnalytics(conversationId, summary = null, op
     assistant: effectiveAssistant,
     tool: cumTool
   };
+  const realPromptTokens = lm ? ((lm.inputTokens || 0) + (lm.cacheReadTokens || 0)) : 0;
+  const lastReplyTokens = lm ? Math.max(0, Number(lm.outputTokens || 0)) : 0;
+  const promptCtx = realPromptTokens > 0 ? realPromptTokens : (lm?.estimatedContextTokens || 0);
+  const latestCtx = promptCtx > 0 ? (promptCtx + (realPromptTokens > 0 ? lastReplyTokens : 0)) : 0;
+  // Antigravity's built-in Context Window reports (realPromptTokens + lastReplyTokens):
+  // - Instructions & tools = realPromptTokens - sum(requestMessages.numTokens)
+  // - Conversation = sum(requestMessages.numTokens) + lastReplyTokens (added to assistant)
+  if (requestWeights && promptCtx > 0) {
+    const convSum = rawByCat.user + rawByCat.inject + rawByCat.skill + rawByCat.assistant + rawByCat.tool;
+    const headerResidual = promptCtx - convSum;
+    if (headerResidual > 0) {
+      const estHeaderSum = rawByCat.system + rawByCat.tools;
+      const sysShare = estHeaderSum > 0 ? (rawByCat.system / estHeaderSum) : 0.68;
+      const exactSys = Math.round(headerResidual * sysShare);
+      const exactTools = Math.max(0, headerResidual - exactSys);
+      rawByCat.system = exactSys;
+      rawByCat.tools = exactTools;
+      if (syntheticHeaders[0]) syntheticHeaders[0].estTokens = exactSys;
+      if (syntheticHeaders[1]) syntheticHeaders[1].estTokens = exactTools;
+    }
+    if (realPromptTokens > 0 && lastReplyTokens > 0) {
+      rawByCat.assistant += lastReplyTokens;
+    }
+  }
   const rawSum = Object.values(rawByCat).reduce((a, b) => a + b, 0);
-  const latestCtx = lm
-    ? (lm.estimatedContextTokens > 0 ? lm.estimatedContextTokens : ((lm.inputTokens || 0) + (lm.cacheReadTokens || 0)))
-    : 0;
   const targetCtx = latestCtx > 0 ? latestCtx : rawSum;
   const maxCtx = lm?.maxContextTokens || 1048576;
 
