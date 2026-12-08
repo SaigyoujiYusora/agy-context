@@ -13,9 +13,7 @@ export interface HighlightSpan {
   color?: string;
 }
 
-export interface CodeHighlighter {
-  tokenize(code: string, lang?: string): HighlightSpan[][] | null;
-}
+export type CodeHighlighter = (code: string) => readonly HighlightSpan[][] | undefined;
 
 export interface JsonTreeLabels {
   [key: string]: string | undefined;
@@ -371,14 +369,10 @@ export function Tooltip({ content, title, children }: { content?: ReactNode; tit
   return h('span', { title: tip, style: { display: 'inline-flex', alignItems: 'center' } }, children);
 }
 
-const SIMPLE_HIGHLIGHTER: CodeHighlighter = {
-  tokenize(code: string): HighlightSpan[][] {
-    return String(code || '').split('\n').map((line) => [{ text: line }]);
-  }
-};
+const NOOP_HIGHLIGHTER: CodeHighlighter = () => undefined;
 
-export function useCodeHighlighter(): CodeHighlighter {
-  return SIMPLE_HIGHLIGHTER;
+export function useCodeHighlighter(_lang?: string): CodeHighlighter {
+  return NOOP_HIGHLIGHTER;
 }
 
 export function writeClipboard(text: string): Promise<boolean> {
