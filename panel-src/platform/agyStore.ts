@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { sidecarConversationId, sidecarSearchParams } from './sidecarAuth';
 import { DICTS } from '../client/i18n';
 import { setDisplayCurrencyOverride } from '../client/cost';
 import { createContextSettings, type SettingsField } from '../client/settings';
@@ -62,12 +63,10 @@ export function applyDomTheme(mode: 'dark' | 'light'): void {
 
 const initTheme = readPref('agy_theme', 'agy_dsh_theme', 'dark') === 'light' ? 'light' : 'dark';
 const initLocale = readPref('agy_lang', 'agy_dsh_lang', 'zh') === 'en' ? 'en' : 'zh';
-const urlParams = (() => {
-  try { return new URLSearchParams(location.search); } catch { return new URLSearchParams(); }
-})();
+const urlParams = sidecarSearchParams();
 const initTabRaw = urlParams.get('tab') || '';
 const initTab = (['context', 'fleet', 'insights', 'invocations', 'settings'].includes(initTabRaw) ? initTabRaw : 'context') as AgyState['activeTab'];
-const initCid = urlParams.get('conversationId') || '';
+const initCid = urlParams.get('conversationId') || sidecarConversationId || '';
 
 export const appState: AgyState = {
   bootstrap: null,

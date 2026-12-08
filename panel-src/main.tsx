@@ -1,3 +1,4 @@
+import './platform/sidecarAuth';
 import React, { useEffect, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
 import ReactDOM from 'react-dom/client';
 
