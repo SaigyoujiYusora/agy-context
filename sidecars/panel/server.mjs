@@ -39,7 +39,8 @@ import {
   handleDshFleet as handleContextFleet,
   handleDshOverview as handleContextOverview,
   handleDshSkills as handleContextSkills,
-  handleDshPage as handleContextPage
+  handleDshPage as handleContextPage,
+  buildMiniContextPanel
 } from '../../scripts/panel_data.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -113,6 +114,10 @@ const port = parseInt(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || '18922', 10);
 const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS || '';
 const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN || '';
 let dllSyncStatus = null;
+let pendingPanelNav = null;
+let pendingPanelNavSeq = 0;
+let lastNavTrace = null;
+const VALID_PANEL_TABS = new Set(['context', 'fleet', 'insights', 'invocations', 'settings']);
 
 if (lsAddr && csrf && port !== BADGE_PORT) {
   saveLsEndpoint(lsAddr, csrf, port);
@@ -146,16 +151,54 @@ async function handleRequest(req, res) {
   res._agyCorsOrigin = resolveAllowedCorsOrigin(req);
   const url = new URL(req.url || '/', `http://127.0.0.1:${port}`);
 
-  if (['/api/runtime-state', '/api/fork-turn', '/api/quota-sample', '/api/quota-stats', '/api/quota-refresh', '/api/update-check'].includes(url.pathname)) {
+  if (['/api/runtime-state', '/api/fork-turn', '/api/quota-sample', '/api/quota-stats', '/api/quota-refresh', '/api/update-check', '/api/panel-nav'].includes(url.pathname)) {
     const origin = req.headers.origin;
     const host = req.headers.host || '';
     const pluginOrigin = /^plugin:\/\/agy-model-inspector--panel-(\d+)$/.exec(origin || '');
     const samePlugin = Boolean(pluginOrigin && Number(pluginOrigin[1]) === Number(host.split(':').at(-1)));
     const isLoopbackOrigin = Boolean(origin && /^https?:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin));
-    const allowQuotaLoopback = (url.pathname === '/api/quota-sample' || url.pathname === '/api/quota-refresh') && isLoopbackOrigin;
+    const allowQuotaLoopback = (url.pathname === '/api/quota-sample' || url.pathname === '/api/quota-refresh' || url.pathname === '/api/panel-nav') && isLoopbackOrigin;
     if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host) || (!samePlugin && !allowQuotaLoopback && (req.headers['sec-fetch-site'] === 'cross-site' ||
         (origin && origin !== `http://${host}`)))) {
       res.writeHead(403); res.end('Forbidden origin'); return;
+    }
+    if (url.pathname === '/api/panel-nav') {
+      if (req.method === 'OPTIONS') {
+        const headers = {
+          'Access-Control-Allow-Methods': 'POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'content-type',
+          'Access-Control-Allow-Private-Network': 'true',
+          'Access-Control-Max-Age': '600'
+        };
+        if (allowQuotaLoopback) headers['Access-Control-Allow-Origin'] = origin;
+        res.writeHead(204, headers);
+        res.end();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      if (allowQuotaLoopback) res.setHeader('Access-Control-Allow-Origin', origin);
+      if (req.method !== 'POST') {
+        res.writeHead(405); res.end(JSON.stringify({ ok: false, error: 'POST required' })); return;
+      }
+      const body = await readJsonBody(req);
+      if (body?.trace && typeof body.trace === 'object') {
+        lastNavTrace = { ...body.trace, atMs: Date.now() };
+      }
+      if (!body?.traceOnly) {
+        const rawTab = String(body?.tab || 'context').trim().toLowerCase();
+        const tab = VALID_PANEL_TABS.has(rawTab) ? rawTab : 'context';
+        const rawCid = String(body?.conversationId || '').trim();
+        const conversationId = VALID_CID_RE.test(rawCid) ? rawCid : '';
+        pendingPanelNav = {
+          tab,
+          conversationId,
+          seq: ++pendingPanelNavSeq,
+          atMs: Date.now()
+        };
+      }
+      res.end(JSON.stringify({ ok: true, pendingNav: pendingPanelNav, lastNavTrace }));
+      return;
     }
     if (url.pathname === '/api/update-check') {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -185,7 +228,7 @@ async function handleRequest(req, res) {
         res.end();
         return;
       }
-      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       if (allowQuotaLoopback) res.setHeader('Access-Control-Allow-Origin', origin);
       if (req.method !== 'POST') {
@@ -212,7 +255,7 @@ async function handleRequest(req, res) {
         res.end();
         return;
       }
-      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       if (allowQuotaLoopback) res.setHeader('Access-Control-Allow-Origin', origin);
       if (req.method !== 'POST' || !String(req.headers['content-type']).startsWith('application/json')) {
@@ -227,7 +270,7 @@ async function handleRequest(req, res) {
       return;
     }
     if (url.pathname === '/api/quota-stats') {
-      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       try {
         res.end(JSON.stringify({ ok: true, quota: getQuotaAnalytics() }));
@@ -237,7 +280,7 @@ async function handleRequest(req, res) {
       return;
     }
     if (url.pathname === '/api/fork-turn') {
-      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       if (req.method !== 'POST' || !String(req.headers['content-type']).startsWith('application/json')) {
         res.writeHead(405); res.end(JSON.stringify({error:'POST JSON required'})); return;
@@ -258,7 +301,7 @@ async function handleRequest(req, res) {
     }
     const cid = resolveTargetConversation(url);
     if (cid && !/^[a-zA-Z0-9_-]{1,100}$/.test(cid)) { res.writeHead(400); res.end('Invalid conversation ID'); return; }
-    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     const summary = cid ? getConversationModelsFromDb(cid) : null;
     const analytics = cid ? getSessionTranscriptAnalytics(cid, summary, { includeBrowser: false }) : null;
@@ -287,7 +330,8 @@ async function handleRequest(req, res) {
       return;
     }
     const lightSummary = summary ? { ...summary, invocations: undefined } : null;
-    res.end(JSON.stringify({ ok: true, conversationId: cid, revision, currency: cfg?.currency || 'USD', summary: lightSummary, analytics, quota, quotaBar: qb, invocations: summary?.invocations || [] }));
+    const miniPanel = buildMiniContextPanel(summary, analytics, cid);
+    res.end(JSON.stringify({ ok: true, conversationId: cid, revision, currency: cfg?.currency || 'USD', summary: lightSummary, analytics, miniPanel, quota, quotaBar: qb, invocations: summary?.invocations || [] }));
     return;
   }
 
@@ -509,11 +553,19 @@ async function handleRequest(req, res) {
     const cfg = getPluginConfig();
     const sinceRevision = String(url.searchParams.get('sinceRevision') || '');
     const bs = buildPanelBootstrap(targetId, cfg, recent);
-    if (sinceRevision && bs?.revision && sinceRevision === bs.revision) {
-      sendJson(res, 200, { ok: true, unchanged: true, targetId: bs.targetId || targetId, revision: bs.revision });
+    const activeNav = pendingPanelNav && (Date.now() - pendingPanelNav.atMs < 15000) ? pendingPanelNav : null;
+    const effectiveRevision = activeNav && bs?.revision ? `${bs.revision}:nav${activeNav.seq}` : bs?.revision;
+    if (sinceRevision && effectiveRevision && sinceRevision === effectiveRevision) {
+      sendJson(res, 200, { ok: true, unchanged: true, targetId: bs.targetId || targetId, revision: effectiveRevision });
       return;
     }
-    sendJson(res, 200, dllSyncStatus ? { ...bs, dllSync: dllSyncStatus } : bs);
+    const payload = {
+      ...bs,
+      revision: effectiveRevision,
+      ...(dllSyncStatus ? { dllSync: dllSyncStatus } : {}),
+      ...(activeNav ? { pendingNav: activeNav } : {})
+    };
+    sendJson(res, 200, payload);
     return;
   }
 
@@ -586,7 +638,8 @@ async function handleRequest(req, res) {
       port,
       lsAddress: lsAddr || '',
       directOverlay: process.env.AGY_DISABLE_RUNTIME_INJECTOR === '1',
-      dllSync: dllSyncStatus
+      dllSync: dllSyncStatus,
+      lastNavTrace
     });
     return;
   }

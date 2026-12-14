@@ -94,6 +94,7 @@ const settingsListeners = new Set<() => void>();
 
 let sessionsSnapshot: { byId: Record<string, any>; order: string[] } = { byId: {}, order: [] };
 let lastRevision = '';
+let lastAppliedNavSeq = 0;
 let fetchController: AbortController | null = null;
 let lastPollAt = 0;
 
@@ -405,6 +406,19 @@ export async function fetchBootstrap(force = false, explicitCid?: string): Promi
     lastRevision = String(data?.revision || '');
     appState.bootstrap = data;
     if (!appState.selectedCid && data?.targetId) appState.selectedCid = String(data.targetId);
+    const nav = data?.pendingNav;
+    if (nav && Number(nav.seq) > lastAppliedNavSeq) {
+      lastAppliedNavSeq = Number(nav.seq);
+      const validTabs: AgyState['activeTab'][] = ['context', 'fleet', 'insights', 'invocations', 'settings'];
+      if (validTabs.includes(nav.tab)) {
+        appState.activeTab = nav.tab;
+        appState.popover = null;
+      }
+      if (nav.conversationId && nav.conversationId !== appState.selectedCid) {
+        appState.selectedCid = String(nav.conversationId);
+        lastRevision = '';
+      }
+    }
     // Sync backend currency config into settings store once
     const backendCurrency = data?.config?.currency;
     if ((backendCurrency === 'USD' || backendCurrency === 'CNY') && currentSettings.currency !== backendCurrency) {

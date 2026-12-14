@@ -1616,3 +1616,206 @@ export function handleDshPage(body = {}, cfg = getPluginConfig()) {
   }
   return { records };
 }
+
+const MINI_PANEL_CATS = [
+  { key: 'system', label: '系统提示词', color: '#6366f1' },
+  { key: 'tools', label: '工具定义', color: '#f59e0b' },
+  { key: 'user', label: '用户消息', color: '#22c55e' },
+  { key: 'inject', label: '注入内容', color: '#a855f7' },
+  { key: 'skill', label: '技能注入', color: '#f97316' },
+  { key: 'assistant', label: '助手消息', color: '#3b82f6' },
+  { key: 'tool', label: '工具结果', color: '#14b8a6' }
+];
+
+const MINI_MILESTONE_META = {
+  compaction: { color: '#ef4444', label: '上下文压缩' },
+  prune: { color: '#f59e0b', label: '上下文剪枝' },
+  skill: { color: '#f97316', label: '技能加载' },
+  agent: { color: '#8b5cf6', label: '子 Agent' },
+  model: { color: '#3b82f6', label: '模型切换' }
+};
+
+function splitWorkspaceLabel(rawCwd) {
+  const clean = String(rawCwd || '').trim().replace(/[\\/]+$/, '');
+  if (!clean) return null;
+  const sepIdx = Math.max(clean.lastIndexOf('\\'), clean.lastIndexOf('/'));
+  if (sepIdx < 0) return { name: clean, parent: '', full: clean };
+  const name = clean.slice(sepIdx + 1) || clean;
+  let parent = clean.slice(0, sepIdx);
+  if (/^[a-z]:$/i.test(parent)) parent = parent.toUpperCase() + '\\';
+  else if (/^[a-z]:[\\/]/i.test(parent)) parent = parent[0].toUpperCase() + parent.slice(1);
+  return { name, parent, full: clean };
+}
+
+export function buildMiniContextPanel(summary, analytics, conversationId = '') {
+  if (!summary && !analytics) return null;
+  const comp = analytics?.composition || {};
+  const ss = analytics?.sessionStats || {};
+  const act = analytics?.activitySummary || {};
+  const buckets = Array.isArray(comp.buckets) ? comp.buckets : [];
+  const bucketMap = new Map(buckets.map(b => [b.key, Math.max(0, Number(b.tokens || 0))]));
+
+  const parts = MINI_PANEL_CATS.map(cat => ({
+    key: cat.key,
+    label: cat.label,
+    color: cat.color,
+    value: bucketMap.get(cat.key) || 0
+  })).filter(p => p.value > 0);
+
+  const tokens = Number(comp.totalTokens || 0) || parts.reduce((a, p) => a + p.value, 0);
+  const windowSize = Number(comp.maxTokens || summary?.latestModel?.maxContextTokens || 0);
+  const pct = windowSize > 0 ? Number(((tokens / windowSize) * 100).toFixed(1)) : 0;
+  const reserve = comp.reserve ? {
+    outputTokens: Number(comp.reserve.outputTokens || 0),
+    headroomTokens: Number(comp.reserve.headroomTokens || 0),
+    triggerTokens: Number(comp.reserve.triggerTokens || 0)
+  } : null;
+
+  const trends = Array.isArray(analytics?.trends) ? analytics.trends : [];
+  const MAX_BARS = 20;
+  const shown = trends.length > MAX_BARS ? trends.slice(-MAX_BARS) : trends;
+  const steps = shown.map((tr) => {
+    const cd = tr?.catDeltas || {};
+    const stepIdxNum = Number(tr?.idx || 0);
+    const up = [];
+    let gross = 0;
+    let net = typeof tr?.deltaTokens === 'number' ? tr.deltaTokens : 0;
+    let computedNet = 0;
+    for (const cat of MINI_PANEL_CATS) {
+      const v = Number(cd[cat.key] || 0);
+      computedNet += v;
+      // After initial turn, skip proportional-rescaling jitter on static system/tools headers
+      if (stepIdxNum > 1 && (cat.key === 'system' || cat.key === 'tools')) continue;
+      if (v > 0) {
+        up.push({ key: cat.key, label: cat.label, color: cat.color, value: v });
+        gross += v;
+      }
+    }
+    if (net === 0 && computedNet !== 0) net = computedNet;
+
+    // Build concise step brief rows matching dsh-context's left hover popover
+    const br = tr?.brief || null;
+    const brief = [];
+    if (br) {
+      if (Array.isArray(br.inputTools) && br.inputTools.length > 0) {
+        const names = br.inputTools
+          .map(it => (typeof it === 'string' ? it : String(it?.label || it?.tool || '')))
+          .filter(Boolean);
+        if (names.length > 0) {
+          brief.push({ tag: '工具', color: '#14b8a6', text: names.join(' · ') });
+        }
+      }
+      if (br.userText && (!br.inputTools || br.inputTools.length === 0)) {
+        brief.push({ tag: '用户', color: '#22c55e', text: String(br.userText).slice(0, 90) });
+      }
+      if (br.replySummary) {
+        brief.push({ tag: '回复', color: '#3b82f6', text: String(br.replySummary).slice(0, 90) });
+      }
+      if (Array.isArray(br.replyTools) && br.replyTools.length > 0) {
+        brief.push({ tag: '调用', color: '#3b82f6', text: br.replyTools.join(' · ') });
+      }
+    }
+
+    return {
+      idx: stepIdxNum,
+      step: Number(tr?.step || tr?.stepIndex || 0),
+      turn: Number(tr?.turn || 1),
+      net,
+      gross,
+      up,
+      brief
+    };
+  });
+
+  const events = Array.isArray(analytics?.contextEvents) ? analytics.contextEvents : [];
+  const flagsByIdx = new Map();
+  if (steps.length > 0 && events.length > 0) {
+    const firstStep = steps[0].step;
+    const firstIdx = steps[0].idx;
+    for (const ev of events) {
+      const kind = ev?.kind === 'model-switch' ? 'model' : String(ev?.kind || '');
+      const meta = MINI_MILESTONE_META[kind];
+      if (!meta) continue;
+      const evStep = Number(ev?.step ?? -1);
+      const evIdx = Number(ev?.idx ?? -1);
+      let barIdx = -1;
+      if (evIdx > 0 && evIdx >= firstIdx) {
+        barIdx = steps.findIndex(s => s.idx === evIdx);
+      }
+      if (barIdx < 0 && evStep >= 0 && evStep >= firstStep) {
+        barIdx = steps.findIndex(s => s.step >= evStep);
+      }
+      if (barIdx < 0) continue;
+      const detail = String(
+        ev?.detail ||
+        ev?.skill ||
+        (ev?.from && ev?.to ? `${ev.from} → ${ev.to}` : '') ||
+        meta.label
+      ).slice(0, 120);
+      let entry = flagsByIdx.get(barIdx);
+      if (!entry) {
+        entry = { idx: barIdx, kind, color: meta.color, label: meta.label, items: [] };
+        flagsByIdx.set(barIdx, entry);
+      }
+      if (entry.items.length < 6) entry.items.push(detail);
+    }
+  }
+
+  // Footer hover detail lists (tools, commands, skills, subagents)
+  const topTools = (Array.isArray(act.toolCounts) ? act.toolCounts : [])
+    .slice(0, 8)
+    .map(t => ({ name: String(t?.name || ''), count: Number(t?.count || 0) }))
+    .filter(t => t.name && t.count > 0);
+
+  const topCommands = (Array.isArray(act.programTally) ? act.programTally : [])
+    .slice(0, 8)
+    .map(p => ({ name: String(p?.name || ''), count: Number(p?.calls ?? p?.runs ?? 0) }))
+    .filter(p => p.name && p.count > 0);
+
+  const skillMap = new Map();
+  for (const sk of (Array.isArray(analytics?.skillLoads) ? analytics.skillLoads : [])) {
+    const nm = String(sk?.name || '').trim();
+    if (!nm) continue;
+    skillMap.set(nm, (skillMap.get(nm) || 0) + 1);
+  }
+  const skillList = [...skillMap.entries()].slice(0, 10).map(([name, count]) => ({ name, count }));
+
+  let subagentList = [];
+  const totalSubs = Number(ss.subagentCount || 0) + Number(ss.sideQuestionCount || 0);
+  if (conversationId && totalSubs > 0) {
+    try {
+      const fleet = getFleetHierarchy(conversationId);
+      subagentList = (fleet?.nodes || [])
+        .filter(n => !n.isRoot && n.conversationId !== conversationId)
+        .slice(0, 10)
+        .map(n => ({
+          name: String(n.role || n.title || n.conversationId?.slice(0, 8) || 'subagent'),
+          tokens: Number(n.totalTokens || 0),
+          running: String(n.status || '').toUpperCase().includes('RUNNING')
+        }));
+    } catch {}
+  }
+
+  return {
+    workspace: splitWorkspaceLabel(summary?.cwd || ''),
+    tokens,
+    window: windowSize,
+    pct,
+    reserve,
+    parts,
+    steps,
+    flags: [...flagsByIdx.values()].sort((a, b) => a.idx - b.idx),
+    counts: {
+      tools: Number(ss.totalToolCalls || 0),
+      commands: Number(act.commandStats?.runs || 0),
+      skills: Number(ss.skillLoadCount || 0),
+      subagents: totalSubs
+    },
+    details: {
+      tools: topTools,
+      commands: topCommands,
+      skills: skillList,
+      subagents: subagentList
+    }
+  };
+}
