@@ -9,16 +9,9 @@ export interface ContextReserve {
 }
 
 export function reserveGeometry(
-  window: number | undefined,
-  maxOutputTokens: number | undefined,
+  _window: number | undefined,
+  _maxOutputTokens: number | undefined,
 ): ContextReserve | undefined {
-  if (window === undefined || !Number.isFinite(window) || window <= 0) return undefined
-  const output = Math.min(
-    maxOutputTokens !== undefined && Number.isFinite(maxOutputTokens) && maxOutputTokens > 0 ? maxOutputTokens : 0,
-    window,
-  )
-  const pressureBudget = window - output - COMPACT_HEADROOM_TOKENS
-  if (pressureBudget <= 0) return undefined
-  const threshold = Math.min(Math.floor(window * COMPACT_THRESHOLD_RATIO), pressureBudget)
-  return { threshold, headroom: COMPACT_HEADROOM_TOKENS, output }
+  // Antigravity does not expose host-side output/compaction reserve limits.
+  return undefined
 }

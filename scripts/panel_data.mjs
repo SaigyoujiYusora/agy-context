@@ -582,7 +582,6 @@ export function buildDshHeadSnapshot(conversationId, cfg = getPluginConfig(), su
     provider: estimateInvocationCost(activeModel, 0, 0, 0, { atMs: baseMs }).rate?.provider || 'google',
     model: activeModel,
     contextWindow,
-    maxOutputTokens: Number(an?.composition?.reserve?.outputTokens || 65536),
     current: {
       system: bMap.system || 0,
       tools: bMap.tools || 0,
@@ -1665,11 +1664,7 @@ export function buildMiniContextPanel(summary, analytics, conversationId = '') {
   const tokens = Number(comp.totalTokens || 0) || parts.reduce((a, p) => a + p.value, 0);
   const windowSize = Number(comp.maxTokens || summary?.latestModel?.maxContextTokens || 0);
   const pct = windowSize > 0 ? Number(((tokens / windowSize) * 100).toFixed(1)) : 0;
-  const reserve = comp.reserve ? {
-    outputTokens: Number(comp.reserve.outputTokens || 0),
-    headroomTokens: Number(comp.reserve.headroomTokens || 0),
-    triggerTokens: Number(comp.reserve.triggerTokens || 0)
-  } : null;
+  const reserve = null;
 
   const trends = Array.isArray(analytics?.trends) ? analytics.trends : [];
   const MAX_BARS = 20;

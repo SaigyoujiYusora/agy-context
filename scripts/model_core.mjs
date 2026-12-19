@@ -2632,11 +2632,6 @@ export function getSessionTranscriptAnalytics(conversationId, summary = null, op
     largest.pct = Number((largest.tokens / targetCtx * 100).toFixed(1));
   }
 
-  // Compute DSH Reserve bounds (Headroom 64k + Output Reserve 64k + Trigger line)
-  const reserveOutputTokens = Math.min(65536, Math.round(maxCtx * 0.15));
-  const reserveHeadroomTokens = Math.min(65536, Math.max(0, maxCtx - reserveOutputTokens));
-  const reserveTriggerTokens = Math.min(Math.floor(maxCtx * 0.8), Math.max(0, maxCtx - reserveOutputTokens - reserveHeadroomTokens));
-
   // Compute DSH 8-bucket Token Stats Donut (billed input+cache scaled across context cats + generated output split)
   const billedIn = (totals.inputTokens || 0) + (totals.cacheReadTokens || 0);
   const billedOut = totals.outputTokens || 0;
@@ -2778,11 +2773,7 @@ export function getSessionTranscriptAnalytics(conversationId, summary = null, op
       totalTokens: targetCtx,
       maxTokens: maxCtx,
       pct: maxCtx > 0 ? Number(((targetCtx / maxCtx) * 100).toFixed(1)) : 0,
-      reserve: {
-        outputTokens: reserveOutputTokens,
-        headroomTokens: reserveHeadroomTokens,
-        triggerTokens: reserveTriggerTokens
-      },
+      reserve: null,
       buckets,
       tokenStatsDonut
     },

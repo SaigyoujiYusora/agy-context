@@ -994,11 +994,15 @@
 
     /* 鈹€鈹€ Upward-Opening DSH Popovers (Session Stats & Token Usage) 鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
     .dsh-popover {
-      position: absolute;
-      bottom: calc(100% + 10px);
+      position: fixed;
+      bottom: 52px;
+      left: 8px;
       top: auto;
-      right: 0;
-      width: 344px;
+      right: auto;
+      width: min(344px, calc(100vw - 16px));
+      max-width: calc(100vw - 16px);
+      max-height: calc(100vh - 76px);
+      overflow-y: auto;
       padding: 14px 16px;
       border-radius: 14px;
       background: var(--agy-popover-bg);
@@ -1007,7 +1011,7 @@
       z-index: 95;
       color: var(--dsw-alias-label-primary);
     }
-    .dsh-popover-wide { width: 416px; }
+    .dsh-popover-wide { width: min(416px, calc(100vw - 16px)); }
 
     .dsh-pop-head {
       display: flex;

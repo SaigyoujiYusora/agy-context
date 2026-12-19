@@ -7,8 +7,8 @@
 (function installAgyModelInspectorOverlay() {
   'use strict';
 
-  const VERSION = 'runtime-overlay-v62';
-  const BUILD = '20261214-mini-panel-v13';
+  const VERSION = 'runtime-overlay-v69';
+  const BUILD = '20261219-ovctx-isopen-fix';
   const QV = globalThis.__AGY_QUOTA_VIEW__ || null;
 
   function loopbackApiBase(value) {
@@ -1981,90 +1981,6 @@
     return null;
   }
 
-  function scanReactContexts() {
-    const found = findRootReactFiber();
-    if (!found) return { ok: false, reason: 'no_fiber', contexts: [], targets: [] };
-    const seenVals = new Set();
-    const contexts = [];
-    const targets = [];
-
-    const inspectValue = (val) => {
-      if (!val || typeof val !== 'object' || seenVals.has(val)) return;
-      seenVals.add(val);
-      // 1. TanStack Router (@tanstack/react-router) — Antigravity's native router!
-      if (
-        typeof val.navigate === 'function' &&
-        typeof val.buildLocation === 'function' &&
-        typeof val.commitLocation === 'function'
-      ) {
-        targets.push({
-          kind: 'tanstack_router_navigate',
-          invoke: async () => {
-            await val.navigate({
-              search: (prev) => ({
-                ...(prev && typeof prev === 'object' ? prev : {}),
-                tab: AGY_AUX_TAB_VALUE
-              })
-            });
-          }
-        });
-        targets.push({
-          kind: 'tanstack_router_navigate_with_to',
-          invoke: async () => {
-            await val.navigate({
-              to: location.pathname,
-              search: (prev) => ({
-                ...(prev && typeof prev === 'object' ? prev : {}),
-                tab: AGY_AUX_TAB_VALUE
-              })
-            });
-          }
-        });
-      }
-      // 2. React Router v6/v7 DataRouterContext
-      if (val.router && typeof val.router.navigate === 'function') {
-        targets.push({ kind: 'data_router_navigate', invoke: (url) => val.router.navigate(url) });
-      }
-      // 3. React Router NavigationContext
-      if (val.navigator && typeof val.navigator.push === 'function' && typeof val.navigator.replace === 'function') {
-        targets.push({ kind: 'navigator_push', invoke: (url) => val.navigator.push(url) });
-      }
-    };
-
-    // Walk ancestors of overviewBtn first (closest to app shell / router / overview state)
-    let cur = found.start;
-    let steps = 0;
-    while (cur && steps++ < 220) {
-      if (cur.memoizedProps && cur.memoizedProps.value !== undefined) {
-        inspectValue(cur.memoizedProps.value);
-      }
-      cur = cur.return;
-    }
-
-    // BFS top levels of the React tree (first 350 fibers) if not yet found
-    if (targets.length === 0) {
-      const queue = [found.root];
-      let visited = 0;
-      while (queue.length > 0 && visited < 350 && targets.length === 0) {
-        const node = queue.shift();
-        if (!node) continue;
-        visited++;
-        if (node.memoizedProps && node.memoizedProps.value !== undefined) {
-          inspectValue(node.memoizedProps.value);
-        }
-        if (node.child) {
-          let ch = node.child;
-          let sibCount = 0;
-          while (ch && sibCount++ < 30) {
-            queue.push(ch);
-            ch = ch.sibling;
-          }
-        }
-      }
-    }
-    return { ok: true, targets };
-  }
-
   function findNativeSidePaneToggleButton(overviewBtn) {
     const ov = overviewBtn || findNativeOverviewButton();
     const isTopRightBtn = (el) => {
@@ -2123,14 +2039,14 @@
     return false;
   }
 
-  function findTanStackRouterInstance() {
+  function findOverviewContextController() {
     const found = findRootReactFiber();
     if (!found) return null;
     let cur = found.start;
     let steps = 0;
-    while (cur && steps++ < 220) {
+    while (cur && steps++ < 250) {
       const v = cur.memoizedProps?.value;
-      if (v && typeof v === 'object' && typeof v.navigate === 'function' && typeof v.buildLocation === 'function' && typeof v.commitLocation === 'function') {
+      if (v && typeof v === 'object' && typeof v.setOverlayOpen === 'function' && typeof v.togglePanel === 'function') {
         return v;
       }
       cur = cur.return;
@@ -2138,88 +2054,22 @@
     return null;
   }
 
-  async function tryOpenViaReactRouter(trace) {
-    const scan = scanReactContexts();
-    trace.fiberOk = scan.ok;
-    trace.fiberTargetKinds = scan.targets.map(t => t.kind);
-    if (!scan.ok || scan.targets.length === 0) return false;
-
+  async function tryExpandCollapsedAgyPane(trace) {
     const curTab = (() => {
       try { return new URL(location.href).searchParams.get('tab') || ''; } catch { return ''; }
     })();
     trace.beforeTabParam = curTab;
-
-    // Case A: ?tab= is ALREADY AGY_AUX_TAB_VALUE, but the right sidebar is collapsed/hidden!
-    if (curTab === AGY_AUX_TAB_VALUE) {
-      const sideToggle = findNativeSidePaneToggleButton();
-      trace.sideToggleFound = Boolean(sideToggle);
-      if (sideToggle) {
-        try { sideToggle.click(); } catch {}
-        const deadline = Date.now() + 260;
-        while (Date.now() < deadline) {
-          await sleepMs(25);
-          if (hasVisibleAgyPane()) {
-            trace.routerUsed = 'side_pane_expand';
-            return true;
-          }
-        }
-      }
-      // Fallback: clear tab -> re-set tab via TanStack Router to force Antigravity to auto-expand the side pane
-      const routerObj = findTanStackRouterInstance();
-      if (routerObj) {
-        try {
-          await routerObj.navigate({
-            search: (prev) => {
-              const next = { ...(prev && typeof prev === 'object' ? prev : {}) };
-              delete next.tab;
-              return next;
-            }
-          });
-          await sleepMs(45);
-          await routerObj.navigate({
-            search: (prev) => ({ ...(prev && typeof prev === 'object' ? prev : {}), tab: AGY_AUX_TAB_VALUE })
-          });
-          await sleepMs(120);
-          if (hasVisibleAgyPane()) {
-            trace.routerUsed = 'tanstack_reopen_same_tab';
-            return true;
-          }
-        } catch (err) {
-          trace.reopenErr = String(err?.message || err);
-        }
-      }
-    }
-
-    // Case B: Navigate directly to ?tab=sidecar__agy-model-inspector/panel__/ via TanStack Router (ZERO Overview!)
-    const u = new URL(location.href);
-    u.searchParams.set('tab', AGY_AUX_TAB_VALUE);
-    const relUrl = u.pathname + u.search + u.hash;
-
-    for (const target of scan.targets) {
-      try {
-        await Promise.resolve(target.invoke(relUrl));
-      } catch (err) {
-        trace.routerErr = String(err?.message || err);
-        continue;
-      }
-      await sleepMs(80);
-      const nowTab = (() => {
-        try { return new URL(location.href).searchParams.get('tab') || ''; } catch { return ''; }
-      })();
-      if (nowTab === AGY_AUX_TAB_VALUE) {
-        if (!hasVisibleAgyPane()) {
-          await sleepMs(90);
-        }
-        if (!hasVisibleAgyPane()) {
-          const sideToggle = findNativeSidePaneToggleButton();
-          trace.sideToggleAfterNav = Boolean(sideToggle);
-          if (sideToggle) {
-            try { sideToggle.click(); } catch {}
-            await sleepMs(120);
-          }
-        }
-        trace.routerUsed = target.kind;
-        trace.visibleAfterNav = hasVisibleAgyPane();
+    // Only expand via side-pane toggle when AGY Context is ALREADY the active tab in a collapsed sidebar
+    if (curTab !== AGY_AUX_TAB_VALUE) return false;
+    const sideToggle = findNativeSidePaneToggleButton();
+    trace.sideToggleFound = Boolean(sideToggle);
+    if (!sideToggle) return false;
+    try { sideToggle.click(); } catch {}
+    const deadline = Date.now() + 280;
+    while (Date.now() < deadline) {
+      await sleepMs(25);
+      if (hasVisibleAgyPane()) {
+        trace.routerUsed = 'side_pane_expand';
         return true;
       }
     }
@@ -2264,16 +2114,20 @@
     state.suppressNextAutoOverview = true;
     const dismissIfAutoReopened = () => {
       if (state.stopped || !state.suppressNextAutoOverview || state.openingFullPanel) return;
-      // Ignore opacity so we catch Overview on microtask 0 BEFORE CSS fade-in paints a single visible frame!
       const card = findOverviewCard(true);
-      if (!card) return;
+      const ovCtx = findOverviewContextController();
+      const reopenedInCtx = Boolean(ovCtx && (ovCtx.isPanelVisible || ovCtx.overlayOpen));
+      if (!card && !reopenedInCtx) return;
       // Immediately hide this node before the browser paints frame 1
-      card.setAttribute('data-agy-cloak-ov', '1');
+      if (card) card.setAttribute('data-agy-cloak-ov', '1');
       disarmAutoOverviewSuppressor();
       const stopCloak = startOverviewCloak();
       const ovBtn = findNativeOverviewButton();
       try {
-        if (ovBtn) ovBtn.click();
+        if (ovCtx?.overlayOpen && typeof ovCtx.setOverlayOpen === 'function') ovCtx.setOverlayOpen(false);
+        if (typeof ovCtx?.setDropdownOpen === 'function') ovCtx.setDropdownOpen(false);
+        if (ovCtx?.isOpen && typeof ovCtx.togglePanel === 'function') ovCtx.togglePanel();
+        else if (ovBtn && card) ovBtn.click();
         else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
       } catch {}
       // Keep cloak until Overview card has completely unmounted (max 280ms)
@@ -2391,8 +2245,11 @@
       styleEl.textContent = `
         [data-agy-cloak-ov="1"],
         [data-radix-popper-content-wrapper],
-        [role="menu"][data-state="open"],
-        [role="listbox"][data-state="open"] {
+        [data-floating-ui-portal],
+        [data-base-ui-portal],
+        [role="menu"],
+        [role="listbox"][data-state="open"],
+        [role="listbox"][data-open] {
           opacity: 0 !important;
           transition: none !important;
           animation: none !important;
@@ -2404,18 +2261,26 @@
     const stampOverviewNodes = () => {
       if (!state.cloakingOverview) return;
       const card = findOverviewCard(true);
-      if (card) card.setAttribute('data-agy-cloak-ov', '1');
-      // Also stamp any small floating top-right menu/submenu container (e.g. Plugins list)
+      if (card) {
+        card.setAttribute('data-agy-cloak-ov', '1');
+        // Also cloak immediate same-sized wrapper (hides Base UI / Floating UI backdrop/shadow)
+        const cr = card.getBoundingClientRect();
+        let p = card.parentElement;
+        for (let d = 0; d < 2 && p && p !== document.body; d++, p = p.parentElement) {
+          const pr = p.getBoundingClientRect();
+          if (Math.abs(pr.width - cr.width) <= 12 && Math.abs(pr.height - cr.height) <= 12) {
+            p.setAttribute('data-agy-cloak-ov', '1');
+          }
+        }
+      }
+      // Also stamp any floating or inline top-right Overview / Plugins menu container
       const vw = window.innerWidth;
       for (const el of document.querySelectorAll('div, section, aside')) {
         if (el.id === MINI_PANEL_ID || el.id === TOPBAR_BTN_ID || el.hasAttribute('data-agy-cloak-ov')) continue;
         if (el.closest(`#${TOPBAR_BTN_ID}, #${MINI_PANEL_ID}`)) continue;
-        let cs;
-        try { cs = getComputedStyle(el); } catch { continue; }
-        if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
         const r = el.getBoundingClientRect();
-        if (r.width < 120 || r.width > 440 || r.height < 40 || r.height > 760) continue;
-        if (r.top < 24 || r.top > 520 || r.right < vw - 560) continue;
+        if (r.width < 120 || r.width > 460 || r.height < 40 || r.height > 780) continue;
+        if (r.top < 24 || r.top > 560 || r.right < vw - 580) continue;
         const txt = el.textContent || '';
         if (
           (txt.includes('Overview') && (txt.includes('Plugins') || txt.includes('Review'))) ||
@@ -2505,13 +2370,13 @@
       return true;
     }
 
-    // 3. Primary path: invoke Antigravity's own React Router / NavigationContext directly (ZERO Overview ever touched!)
+    // 3. If AGY Context is already loaded in a collapsed sidebar, expand it directly (ZERO Overview!)
     if (state.openingFullPanel) return false;
     state.openingFullPanel = true;
     try {
-      const directOk = await tryOpenViaReactRouter(trace);
-      if (directOk) {
-        trace.step = 'react_router_direct';
+      const expandedOk = await tryExpandCollapsedAgyPane(trace);
+      if (expandedOk) {
+        trace.step = 'expanded_collapsed_pane';
         trace.ok = true;
         trace.elapsedMs = Date.now() - startedAt;
         try { trace.afterTabParam = new URL(location.href).searchParams.get('tab') || ''; } catch {}
@@ -2519,11 +2384,13 @@
         return true;
       }
 
-      // 4. Fallback: silently open via Overview -> Plugins -> AGY Context (cloaked + frame-0 auto-Overview suppressor)
+      // 4. Silently open via Overview -> Plugins -> AGY Context (cloaked + ovCtx state reset)
       const stopCloak = startOverviewCloak();
       try {
         const overviewBtn = findNativeOverviewButton();
+        const ovCtx = findOverviewContextController();
         trace.overviewBtnFound = Boolean(overviewBtn);
+        trace.ovCtxFound = Boolean(ovCtx);
         if (!overviewBtn) {
           trace.step = 'no_overview_btn';
           trace.ok = false;
@@ -2532,7 +2399,7 @@
           return false;
         }
 
-        const wasOverviewOpen = isNativeOverviewOpen(overviewBtn);
+        const wasOverviewOpen = Boolean(ovCtx?.isOpen || ovCtx?.overlayOpen) || isNativeOverviewOpen(overviewBtn);
         if (!wasOverviewOpen) {
           try { overviewBtn.click(); } catch {}
         }
@@ -2562,7 +2429,7 @@
           return false;
         }
 
-        // Hover first (Radix hover submenu), then click, then pointerClick
+        // Hover first (handles hover submenu), then click, then pointerClick
         let agyItem = findPluginsSubmenuAgyItem();
         if (!agyItem) {
           dispatchHover(pluginsRow);
@@ -2601,8 +2468,41 @@
           dispatchPointerClick(agyItem);
         }
 
+        // Wait one tick for Aux Pane to open, then reset Overview's persistent isOpen/overlayOpen state
+        // so hiding/closing the sidebar later NEVER pops Overview back open!
+        await sleepMs(60);
+        if (!wasOverviewOpen) {
+          try {
+            const ovCtxAfter = findOverviewContextController() || ovCtx;
+            if (ovCtxAfter) {
+              trace.ovCtxBeforeClose = {
+                isOpen: Boolean(ovCtxAfter.isOpen),
+                overlayOpen: Boolean(ovCtxAfter.overlayOpen),
+                isPanelVisible: Boolean(ovCtxAfter.isPanelVisible),
+                presentation: String(ovCtxAfter.presentation || '')
+              };
+              if (ovCtxAfter.overlayOpen && typeof ovCtxAfter.setOverlayOpen === 'function') {
+                ovCtxAfter.setOverlayOpen(false);
+              }
+              if (typeof ovCtxAfter.setDropdownOpen === 'function') {
+                ovCtxAfter.setDropdownOpen(false);
+              }
+              if (ovCtxAfter.isOpen && typeof ovCtxAfter.togglePanel === 'function') {
+                ovCtxAfter.togglePanel();
+              }
+              await sleepMs(45);
+              const ovCtxFinal = findOverviewContextController() || ovCtxAfter;
+              trace.ovCtxAfterClose = {
+                isOpen: Boolean(ovCtxFinal.isOpen),
+                overlayOpen: Boolean(ovCtxFinal.overlayOpen),
+                isPanelVisible: Boolean(ovCtxFinal.isPanelVisible)
+              };
+            }
+          } catch {}
+        }
+
         // Keep Overview cloaked until its DOM card has completely unmounted (prevents any 1-frame flash)
-        const unmountDeadline = Date.now() + 180;
+        const unmountDeadline = Date.now() + 200;
         while (Date.now() < unmountDeadline && findOverviewCard(true)) {
           await sleepMs(16);
         }
@@ -2618,7 +2518,7 @@
         }
         stopCloak();
 
-        // Suppress Antigravity's auto-reopen of Overview when user later closes the Aux Pane
+        // Keep frame-0 suppressor armed as backup in case Overview tries to auto-reopen on sidebar hide
         if (!wasOverviewOpen) {
           armAutoOverviewSuppressor();
         }

@@ -1,4 +1,4 @@
-import React, { type ReactElement } from 'react';
+import React, { useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { IconDatabaseOutlineRegular, IconGaugeOutlineRegular } from '../platform/primitives';
 import {
   appState,
@@ -63,6 +63,44 @@ export function ComposerDock({ bootstrap }: { bootstrap: any }): ReactElement {
   const maxCtx = Number(head?.contextWindow || lm?.maxContextTokens || 1048576);
 
   const openPop = appState.popover;
+  const anchorsRef = useRef<Record<string, HTMLButtonElement | null>>({});
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [popPos, setPopPos] = useState<{ left: number; bottom: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!openPop) {
+      setPopPos(null);
+      return undefined;
+    }
+    const updatePosition = () => {
+      const btn = anchorsRef.current[openPop];
+      const pop = popoverRef.current;
+      if (!btn || !pop) return;
+      const br = btn.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const pad = 8;
+      const fallbackW = openPop === 'tokens' ? 416 : 344;
+      const pw = Math.min(pop.offsetWidth || fallbackW, Math.max(200, vw - pad * 2));
+      let idealLeft = br.left;
+      if (openPop === 'tokens') idealLeft = br.left + br.width / 2 - pw / 2;
+      else if (openPop === 'quota') idealLeft = br.right - pw;
+      const left = Math.max(pad, Math.min(vw - pw - pad, Math.round(idealLeft)));
+      const bottom = Math.max(pad, Math.round(vh - br.top + 10));
+      setPopPos((prev) => (prev && prev.left === left && prev.bottom === bottom ? prev : { left, bottom }));
+    };
+    updatePosition();
+    const raf = requestAnimationFrame(updatePosition);
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [openPop]);
+
+  const popInlineStyle = popPos
+    ? { left: `${popPos.left}px`, bottom: `${popPos.bottom}px` }
+    : { visibility: 'hidden' as const };
 
   const modelProbe = `${sentModel} ${respModel} ${lm?.modelDisplayName || ''} ${lm?.apiProvider || ''}`.toLowerCase();
   const modelBrand = /claude|anthropic/.test(modelProbe) ? 'claude' : /gpt|openai/.test(modelProbe) ? 'openai' : 'gemini';
@@ -215,6 +253,7 @@ export function ComposerDock({ bootstrap }: { bootstrap: any }): ReactElement {
       // Pill 1: TPS + Session Stats Popover
       h('div', { className: 'dsh-pill-anchor' },
         h('button', {
+          ref: (el: HTMLButtonElement | null) => { anchorsRef.current.stats = el; },
           type: 'button',
           className: `dsh-pill dsh-pill-btn${openPop === 'stats' ? ' is-open' : ''}${tpsApprox ? ' is-approx' : ''}`,
           onClick: () => setPopover('stats'),
@@ -224,7 +263,7 @@ export function ComposerDock({ bootstrap }: { bootstrap: any }): ReactElement {
           h('span', { className: 'dsh-pill-val' }, tpsApprox ? `~${shownTps.toFixed(1)} tok/s` : `${shownTps.toFixed(1)} tok/s`),
           isE2e ? h('span', { className: 'dsh-mode-tag' }, '含TTFT') : null
         ),
-        openPop === 'stats' ? h('div', { className: 'dsh-popover', role: 'dialog', 'aria-label': '会话统计' },
+        openPop === 'stats' ? h('div', { ref: popoverRef, className: 'dsh-popover', style: popInlineStyle, role: 'dialog', 'aria-label': '会话统计' },
           h('div', { className: 'dsh-pop-head' },
             h('div', { className: 'dsh-pop-title' }, h(IconGaugeOutlineRegular, { size: 15 }), h('span', null, '会话统计')),
             h('span', { className: 'dsh-pop-sub' }, `${turns}轮 ${steps}步 · ${samples} 次采样`)
@@ -273,6 +312,7 @@ export function ComposerDock({ bootstrap }: { bootstrap: any }): ReactElement {
       // Pill 2: Tokens & Cache Hit
       h('div', { className: 'dsh-pill-anchor' },
         h('button', {
+          ref: (el: HTMLButtonElement | null) => { anchorsRef.current.tokens = el; },
           type: 'button',
           className: `dsh-pill dsh-pill-btn${openPop === 'tokens' ? ' is-open' : ''}`,
           onClick: () => setPopover('tokens')
@@ -282,7 +322,7 @@ export function ComposerDock({ bootstrap }: { bootstrap: any }): ReactElement {
           h('span', { className: 'dsh-pill-sep' }, '·'),
           h('span', { className: 'dsh-pill-cache' }, `缓存命中 ${cacheHitPct.toFixed(1)}%`)
         ),
-        openPop === 'tokens' ? h('div', { className: 'dsh-popover dsh-popover-wide', role: 'dialog', 'aria-label': 'Token 用量' },
+        openPop === 'tokens' ? h('div', { ref: popoverRef, className: 'dsh-popover dsh-popover-wide', style: popInlineStyle, role: 'dialog', 'aria-label': 'Token 用量' },
           h('div', { className: 'dsh-pop-head' },
             h('div', { className: 'dsh-pop-title' }, h(IconDatabaseOutlineRegular, { size: 15 }), h('span', null, 'Token 用量（缩写 + 完整精确值）')),
             h('span', { className: 'dsh-pop-sub' }, `缓存命中率 ${cacheHitPct.toFixed(1)}%`)
@@ -314,6 +354,7 @@ export function ComposerDock({ bootstrap }: { bootstrap: any }): ReactElement {
       // Pill 3: 5h / Weekly Quota Estimator
       h('div', { className: 'dsh-pill-anchor' },
         h('button', {
+          ref: (el: HTMLButtonElement | null) => { anchorsRef.current.quota = el; },
           type: 'button',
           className: `dsh-pill dsh-pill-btn${openPop === 'quota' ? ' is-open' : ''}`,
           onClick: () => setPopover('quota')
@@ -321,7 +362,7 @@ export function ComposerDock({ bootstrap }: { bootstrap: any }): ReactElement {
           clockSvg,
           h('span', { className: 'dsh-pill-val' }, pillText)
         ),
-        openPop === 'quota' ? h('div', { className: 'dsh-popover dsh-popover-quota', role: 'dialog', 'aria-label': '5h 与周额度反推及底栏设置' },
+        openPop === 'quota' ? h('div', { ref: popoverRef, className: 'dsh-popover dsh-popover-quota', style: popInlineStyle, role: 'dialog', 'aria-label': '5h 与周额度反推及底栏设置' },
           quota?.hasSamples
             ? [renderPool(activePool, true), renderPool(otherPool, false)]
             : h('div', { className: 'dsh-pop-note' }, '正在等待首次额度读取，结合本地调用记录自动反推 5h 与周总额度。'),
