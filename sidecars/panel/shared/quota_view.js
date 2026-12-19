@@ -194,21 +194,36 @@
   function parseModelAndEffort(raw) {
     const s = String(raw || '').trim();
     if (!s) return { base: 'unknown', effort: '' };
-    const m = s.match(/^(.*?)\s*\((Low|Medium|High|Minimal|Max|Thinking|Fast)\)\s*$/i);
+    const m = s.match(/^(.*?)\s*\((XHigh|Low|Medium|High|Minimal|Max|Thinking|Fast)\)\s*$/i);
     if (m) return { base: m[1].trim(), effort: m[2] };
-    const m2 = s.match(/^(.*?)[-_ ](low|medium|high|minimal|max)$/i);
+    const m2 = s.match(/^(.*?)[-_ ](xhigh|low|medium|high|minimal|max)$/i);
     if (m2 && m2[1].length > 3) {
-      return { base: m2[1].trim(), effort: m2[2][0].toUpperCase() + m2[2].slice(1).toLowerCase() };
+      const eff = m2[2].toLowerCase();
+      return { base: m2[1].trim(), effort: eff === 'xhigh' ? 'XHigh' : eff[0].toUpperCase() + eff.slice(1) };
     }
     return { base: s, effort: '' };
   }
 
   function canonicalModelBase(raw) {
-    return parseModelAndEffort(raw).base
+    return parseModelAndEffort(String(raw || '').replace(/@.*$/, '')).base
       .toLowerCase()
       .replace(/^models\//, '')
       .replace(/-(?:preview|latest|exp|thinking|vertex)$/g, '')
-      .replace(/[\s_]+/g, '-');
+      .replace(/[\s_]+/g, '-')
+      .trim();
+  }
+
+  const GEMINI_UNVERSIONED_ALIAS_RE = /^gemini-([a-z][a-z0-9-]*)$/;
+  const GEMINI_VERSIONED_MODEL_RE = /^gemini-\d+(?:\.\d+)?-([a-z][a-z0-9-]*)$/;
+
+  function isSameUnversionedGeminiAlias(a, b) {
+    const ua = a.match(GEMINI_UNVERSIONED_ALIAS_RE);
+    const vb = b.match(GEMINI_VERSIONED_MODEL_RE);
+    if (ua && vb && ua[1] === vb[1]) return true;
+    const ub = b.match(GEMINI_UNVERSIONED_ALIAS_RE);
+    const va = a.match(GEMINI_VERSIONED_MODEL_RE);
+    if (ub && va && ub[1] === va[1]) return true;
+    return false;
   }
 
   function isModelRouteMismatch(sentModel, responseModel) {
@@ -216,6 +231,8 @@
     const a = canonicalModelBase(sentModel);
     const b = canonicalModelBase(responseModel);
     if (!a || !b || a === b) return false;
+    if (a === 'n/a' || b === 'n/a' || a === 'unknown' || b === 'unknown') return false;
+    if (isSameUnversionedGeminiAlias(a, b)) return false;
     if (a.includes(b) || b.includes(a)) return false;
     return true;
   }

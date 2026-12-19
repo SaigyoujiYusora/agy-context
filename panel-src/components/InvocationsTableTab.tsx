@@ -407,11 +407,14 @@ export function InvocationsTableTab({
                                 h('span', { key: 's', className: 'agy-route-sent' }, sent),
                                 h('span', { key: 'r', className: 'agy-route-resp-line' },
                                   h('span', { className: 'agy-route-branch', 'aria-hidden': true }, '↳'),
-                                  h('span', { className: 'agy-route-resp-chip is-warn' }, resp, h('span', { className: 'agy-route-warn-tag' }, ' · 不一致'))
+                                  h('span', { className: 'agy-route-resp-chip is-warn', title: `请求: ${sent}\n响应: ${resp}` },
+                                    h('span', null, resp),
+                                    h('span', { className: 'agy-route-warn-tag' }, '· 不一致')
+                                  )
                                 )
                               ]
                             : [
-                                h('span', { key: 'b', className: 'agy-route-resp-chip is-match' }, base),
+                                h('span', { key: 'b', className: 'agy-route-resp-chip is-match', title: resp }, base),
                                 effort ? h('span', { key: 'e', className: 'agy-route-resp-line' },
                                   h('span', { className: 'agy-route-branch', 'aria-hidden': true }, '↳'),
                                   h('span', { className: 'agy-route-effort' }, effort)

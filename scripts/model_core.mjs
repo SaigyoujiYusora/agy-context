@@ -353,13 +353,27 @@ export function decodeGeneratorMetadataBlob(rawBuf, rowIdx = 0) {
   return info;
 }
 
+const GEMINI_UNVERSIONED_ALIAS_RE = /^gemini-([a-z][a-z0-9-]*)$/;
+const GEMINI_VERSIONED_MODEL_RE = /^gemini-\d+(?:\.\d+)?-([a-z][a-z0-9-]*)$/;
+
+function isSameUnversionedGeminiAlias(a, b) {
+  const ua = a.match(GEMINI_UNVERSIONED_ALIAS_RE);
+  const vb = b.match(GEMINI_VERSIONED_MODEL_RE);
+  if (ua && vb && ua[1] === vb[1]) return true;
+  const ub = b.match(GEMINI_UNVERSIONED_ALIAS_RE);
+  const va = a.match(GEMINI_VERSIONED_MODEL_RE);
+  if (ub && va && ub[1] === va[1]) return true;
+  return false;
+}
+
 export function normalizeModelForRouteCompare(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (!s || s === 'n/a' || s === 'unknown') return '';
   return s
     .replace(/^models\//, '')
-    .replace(/-(xhigh|high|medium|med|low|minimal|thinking|none)$/i, '')
     .replace(/@.*$/, '')
+    .replace(/[\s_]+/g, '-')
+    .replace(/-(xhigh|high|medium|med|low|minimal|thinking|none)$/i, '')
     .trim();
 }
 
@@ -367,7 +381,9 @@ export function isModelRouteMismatch(sentModel, responseModel) {
   const a = normalizeModelForRouteCompare(sentModel);
   const b = normalizeModelForRouteCompare(responseModel);
   if (!a || !b) return false;
-  return a !== b;
+  if (a === b) return false;
+  if (isSameUnversionedGeminiAlias(a, b)) return false;
+  return true;
 }
 
 export function formatActualModelTag(inv) {

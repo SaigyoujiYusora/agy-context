@@ -1304,6 +1304,7 @@
     .agy-route-resp-chip {
       display: inline-flex;
       align-items: center;
+      gap: 5px;
       padding: 1px 6px;
       border-radius: 4px;
       font-size: 11px;
@@ -1323,6 +1324,7 @@
     }
     body[data-ds-dark-theme] .agy-route-resp-chip.is-warn { color: #fde047; }
     .agy-route-warn-tag {
+      flex: none;
       font-family: var(--font-sans);
       font-size: 10px;
       opacity: 0.9;
