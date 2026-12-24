@@ -205,6 +205,7 @@ function getPricingSignature() {
     ['gemini-4-carbon', { atMs: PRICING_SIG_POST_PROMO_MS }],
     ['gemini-4-carbon'],
     ['gemini-4-hydrogen'],
+    ['gemini-4-helium'],
     // Gemini Flash-Lite & Flash
     ['gemini-2.5-flash-lite'],
     ['gemini-flash-lite'],

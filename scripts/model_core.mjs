@@ -1576,8 +1576,11 @@ export function lookupModelPricingRate(modelName, options = {}) {
     }
     return { provider: 'google', miss: 2.0, hit: 0.10, write: 0, out: 10.0, label: 'Gemini 4 Carbon', key: 'gemini-4-carbon', confidence: 'high' };
   }
-  if (m.includes('hydrogen')) {
+  if (m.includes('hydrogen') || /(?:^|[^a-z0-9])m52[567](?:$|[^a-z0-9])/.test(m)) {
     return { provider: 'google', miss: 1.50, hit: 0.075, write: 0, out: 7.50, label: 'Gemini 4 Hydrogen', key: 'gemini-4-hydrogen', confidence: 'high' };
+  }
+  if (m.includes('helium') || /(?:^|[^a-z0-9])m559(?:$|[^a-z0-9])/.test(m)) {
+    return { provider: 'google', miss: 1.50, hit: 0.075, write: 0, out: 7.50, label: 'Gemini 4 Helium', key: 'gemini-4-helium', confidence: 'high' };
   }
 
   // 6. Gemini Flash-Lite & Flash
