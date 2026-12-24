@@ -233,6 +233,7 @@
     if (!a || !b || a === b) return false;
     if (a === 'n/a' || b === 'n/a' || a === 'unknown' || b === 'unknown') return false;
     if (isSameUnversionedGeminiAlias(a, b)) return false;
+    if (a.startsWith('gemini-') && b.startsWith('gemini-')) return true;
     if (a.includes(b) || b.includes(a)) return false;
     return true;
   }
